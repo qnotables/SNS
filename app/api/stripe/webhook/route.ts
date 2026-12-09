@@ -6,6 +6,7 @@ import { db } from '@/lib/db'
 import { donations, stripeEvents } from '@/lib/db/schema'
 import { statusFromCheckoutSession, stripeId, terminalStatuses } from '@/lib/donation-status'
 import { stripe } from '@/lib/stripe'
+import { expectedMode, webhookSecretFor } from '@/lib/stripe-mode'
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -16,6 +17,11 @@ async function handleCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, e
   const [stored] = await tx.select().from(donations).where(eq(donations.id, donationId)).limit(1)
   if (!stored) {
     console.warn('Stripe checkout event has no matching donation record', { eventType })
+    return
+  }
+
+  if (stored.livemode !== null && stored.livemode !== session.livemode) {
+    console.warn('Stripe checkout event mode differs from the recorded donation; ignored', { eventType })
     return
   }
 
@@ -34,6 +40,7 @@ async function handleCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, e
       stripeCustomerId: stripeId(session.customer) ?? stored.stripeCustomerId,
       stripeSubscriptionId: stripeId(session.subscription) ?? stored.stripeSubscriptionId,
       subscriptionStatus: session.subscription ? (stored.subscriptionStatus ?? 'active') : null,
+      livemode: session.livemode,
       updatedAt: new Date(),
     })
     .where(and(eq(donations.id, donationId), notInArray(donations.status, terminalStatuses)))
@@ -58,6 +65,7 @@ async function handleInvoice(tx: Tx, invoice: Stripe.Invoice, paid: boolean) {
       id: randomUUID(),
       parentDonationId: origin.id,
       stripeInvoiceId: invoice.id,
+      livemode: invoice.livemode,
       stripeCustomerId: origin.stripeCustomerId,
       stripeSubscriptionId: subscriptionId,
       donorName: origin.donorName,
@@ -93,7 +101,9 @@ export async function POST(request: Request) {
   const signature = request.headers.get('stripe-signature')
   if (!signature) return NextResponse.json({ error: 'Missing signature' }, { status: 400 })
 
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET
+  // Each environment holds only the signing secret for its own mode (live in production,
+  // test elsewhere), so an event signed for the other mode fails verification outright.
+  const webhookSecret = webhookSecretFor()
   if (!webhookSecret) return NextResponse.json({ error: 'Webhook is not configured' }, { status: 500 })
 
   const payload = await request.text()
@@ -103,6 +113,11 @@ export async function POST(request: Request) {
   } catch {
     console.warn('Stripe webhook signature verification failed')
     return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
+  }
+
+  if (event.livemode !== (expectedMode() === 'live')) {
+    console.warn('Stripe webhook mode mismatch; event rejected', { type: event.type, livemode: event.livemode })
+    return NextResponse.json({ error: 'Event mode does not match this environment' }, { status: 400 })
   }
 
   // The event ID is recorded in the same transaction as its effects, so a retried

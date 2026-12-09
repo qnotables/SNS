@@ -2,6 +2,9 @@ import { betterAuth } from 'better-auth'
 import { APIError } from 'better-auth/api'
 import { pool } from '@/lib/db'
 import { findStaffRole } from '@/lib/staff'
+import { consumeStaffToken } from '@/lib/staff-tokens'
+
+export const INVITE_TOKEN_HEADER = 'x-sns-invite-token'
 
 export const auth = betterAuth({
   database: pool,
@@ -23,12 +26,20 @@ export const auth = betterAuth({
   databaseHooks: {
     user: {
       create: {
-        // This site has no public accounts. Sign-up only succeeds for the bootstrap
-        // owner (ADMIN_EMAIL) or an email an owner has invited into staff_members.
-        before: async (user) => {
-          if (!(await findStaffRole(user.email))) {
-            throw new APIError('FORBIDDEN', { message: 'Account creation is limited to invited staff.' })
+        // This site has no public accounts. An account can only be created by presenting a
+        // valid, unexpired, single-use invitation token that was emailed to that exact
+        // address. Possessing the token proves inbox ownership, so the email is verified.
+        before: async (user, context) => {
+          const token = context?.headers?.get(INVITE_TOKEN_HEADER) ?? context?.request?.headers.get(INVITE_TOKEN_HEADER)
+          const email = user.email.trim().toLowerCase()
+          if (!(await findStaffRole(email))) {
+            throw new APIError('FORBIDDEN', { message: 'Account creation requires a valid staff invitation.' })
           }
+          const invite = await consumeStaffToken(token, 'invite', email)
+          if (!invite) {
+            throw new APIError('FORBIDDEN', { message: 'Account creation requires a valid staff invitation.' })
+          }
+          return { data: { ...user, email, emailVerified: true } }
         },
       },
       update: {

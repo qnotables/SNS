@@ -3,13 +3,18 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { AdminNav, adminSections } from '@/components/admin/admin-nav'
 import { Container, PageHero } from '@/components/site-sections'
-import { can, getStaff } from '@/lib/authz'
+import { can, getStaffState } from '@/lib/authz'
 
 export const metadata: Metadata = { title: 'Staff dashboard' }
 
 export default async function AdminHomePage() {
-  const staff = await getStaff()
-  if (!staff) redirect('/sign-in')
+  const state = await getStaffState()
+  if (state.kind === 'anonymous') redirect('/sign-in')
+  if (state.kind === 'unverified') redirect('/admin/verify-email')
+  if (state.kind === 'not_staff') {
+    return <><PageHero eyebrow="Private dashboard" title="No staff access." description="This account is not on the staff list. If you believe this is a mistake, contact an owner." /></>
+  }
+  const { staff } = state
   const sections = adminSections.filter((section) => can(staff, section.permission))
 
   return <>

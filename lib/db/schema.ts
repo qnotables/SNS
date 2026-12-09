@@ -64,6 +64,7 @@ export const donations = pgTable('donations', {
   amountReceived: integer('amount_received'),
   statusReason: text('status_reason'),
   parentDonationId: text('parent_donation_id'),
+  livemode: boolean('livemode'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
@@ -111,6 +112,27 @@ export const stripeEvents = pgTable('stripe_events', {
   id: text('id').primaryKey(),
   type: text('type').notNull(),
   receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+export const staffTokens = pgTable('staff_tokens', {
+  id: text('id').primaryKey(),
+  purpose: text('purpose').notNull(),
+  email: text('email').notNull(),
+  role: text('role'),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  createdBy: text('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+export const mailOutbox = pgTable('mail_outbox', {
+  id: text('id').primaryKey(),
+  toEmail: text('to_email').notNull(),
+  subject: text('subject').notNull(),
+  textBody: text('text_body').notNull(),
+  purpose: text('purpose').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 })
 
 export type AuditEntry = typeof auditLog.$inferSelect

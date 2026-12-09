@@ -1,5 +1,6 @@
 'use server'
 
+import { checkBotId } from 'botid/server'
 import { eq } from 'drizzle-orm'
 import { headers } from 'next/headers'
 import { db } from '@/lib/db'
@@ -8,6 +9,7 @@ import { withinRateLimit } from '@/lib/rate-limit'
 import { clientIp, hashIp } from '@/lib/request'
 import { siteUrl } from '@/lib/seo'
 import { stripe } from '@/lib/stripe'
+import { donationAvailability } from '@/lib/stripe-mode'
 import { cleanText, isEmail } from '@/lib/validation'
 
 const MIN_AMOUNT = 5
@@ -48,12 +50,17 @@ async function checkoutOrigin(requestHeaders: Headers) {
  * exactly that amount. The row only becomes `paid` from a verified Stripe webhook.
  */
 export async function createDonationCheckout(input: FormData): Promise<CheckoutResult> {
+  const availability = donationAvailability()
+  if (!availability.enabled) return { error: 'Online giving is not open yet. Please contact us if you would like to give.' }
+
   const parsed = parseDonation(input)
   if ('error' in parsed) return { error: parsed.error }
   const { donation } = parsed
 
+  if ((await checkBotId()).isBot) return { error: 'We could not verify this request. Please refresh the page and try again.' }
+
   const requestHeaders = await headers()
-  if (!(await withinRateLimit(`checkout:${hashIp(clientIp(requestHeaders))}`, 10, 600))) {
+  if (!(await withinRateLimit(`checkout:${hashIp(clientIp(requestHeaders))}`, 10, 600, 'closed'))) {
     return { error: 'Too many checkout attempts from this connection. Please wait a few minutes and try again.' }
   }
 
@@ -67,6 +74,7 @@ export async function createDonationCheckout(input: FormData): Promise<CheckoutR
     donationType: donation.type,
     program: donation.program,
     status: 'pending',
+    livemode: availability.mode === 'live',
   })
 
   const origin = await checkoutOrigin(requestHeaders)

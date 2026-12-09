@@ -33,11 +33,16 @@ const nextConfig = {
         ],
       },
       {
-        source: '/(admin|sign-in|sign-up|api)(.*)',
+        source: '/(admin|sign-in|sign-up|staff|api)(.*)',
         headers: [
           { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
           { key: 'Cache-Control', value: 'private, no-store' },
         ],
+      },
+      {
+        // Pages that carry one-time tokens in the URL must never leak them via Referer.
+        source: '/staff/(.*)',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },
     ]
   },

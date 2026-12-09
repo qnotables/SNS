@@ -20,33 +20,51 @@ const permissionRoles = {
 export type Permission = keyof typeof permissionRoles
 export type Staff = { userId: string; email: string; name: string; role: StaffRole }
 
+export type StaffState =
+  | { kind: 'anonymous' }
+  | { kind: 'not_staff' }
+  | { kind: 'unverified'; userId: string; email: string; role: StaffRole }
+  | { kind: 'staff'; staff: Staff }
+
 export function can(staff: Pick<Staff, 'role'>, permission: Permission): boolean {
   return (permissionRoles[permission] as readonly StaffRole[]).includes(staff.role)
 }
 
-/** Resolves the signed-in staff member once per request. Role comes from the server, never the client. */
 const getSession = cache(async () => auth.api.getSession({ headers: await headers() }))
 
-export const getStaff = cache(async (): Promise<Staff | null> => {
+/**
+ * Resolves the signed-in user's staff standing once per request. A role is only granted
+ * after the account's email ownership has been verified; unverified staff can sign in
+ * but can only reach the verification page, so no one is locked out.
+ */
+export const getStaffState = cache(async (): Promise<StaffState> => {
   const session = await getSession()
-  if (!session?.user) return null
+  if (!session?.user) return { kind: 'anonymous' }
   const role = await findStaffRole(session.user.email)
-  return role ? { userId: session.user.id, email: session.user.email.toLowerCase(), name: session.user.name, role } : null
+  if (!role) return { kind: 'not_staff' }
+  const email = session.user.email.toLowerCase()
+  if (!session.user.emailVerified) return { kind: 'unverified', userId: session.user.id, email, role }
+  return { kind: 'staff', staff: { userId: session.user.id, email, name: session.user.name, role } }
 })
 
-/** For route handlers: returns the staff member when permitted, otherwise null (respond 401/403). */
+export const getStaff = cache(async (): Promise<Staff | null> => {
+  const state = await getStaffState()
+  return state.kind === 'staff' ? state.staff : null
+})
+
+/** For route handlers: returns the staff member when permitted, otherwise a 401/403 status. */
 export async function authorize(permission: Permission): Promise<{ staff: Staff } | { status: 401 | 403 }> {
-  const session = await getSession()
-  if (!session?.user) return { status: 401 }
-  const staff = await getStaff()
-  if (!staff || !can(staff, permission)) return { status: 403 }
-  return { staff }
+  const state = await getStaffState()
+  if (state.kind === 'anonymous') return { status: 401 }
+  if (state.kind !== 'staff' || !can(state.staff, permission)) return { status: 403 }
+  return { staff: state.staff }
 }
 
 /** For server components: redirects instead of rendering protected data. */
 export async function requireStaffPage(permission: Permission): Promise<Staff> {
-  const staff = await getStaff()
-  if (!staff) redirect('/sign-in')
-  if (!can(staff, permission)) redirect('/admin')
-  return staff
+  const state = await getStaffState()
+  if (state.kind === 'anonymous') redirect('/sign-in')
+  if (state.kind === 'unverified') redirect('/admin/verify-email')
+  if (state.kind === 'not_staff' || !can(state.staff, permission)) redirect('/admin')
+  return state.staff
 }

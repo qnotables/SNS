@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { checkBotId } from 'botid/server'
 import { NextResponse } from 'next/server'
 import { Resend } from 'resend'
 import { db } from '@/lib/db'
@@ -173,7 +174,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: error || 'Invalid request.' }, { status: 400 })
   }
 
-  if (!(await withinRateLimit(`inquiry:${hashIp(clientIp(request.headers))}`, 5, 600))) {
+  if ((await checkBotId()).isBot) {
+    return NextResponse.json(
+      { error: 'We could not verify this submission. Please refresh the page and try again, or email contact@shepherdsnotsheep.org. If you are in crisis, call 988 and press 1.' },
+      { status: 403 },
+    )
+  }
+
+  // Assistance requests fail open: if the limiter's database is unavailable, a veteran asking
+  // for help still gets through. Contact and volunteer forms fail closed.
+  const failMode = type === 'assistance' ? 'open' : 'closed'
+  if (!(await withinRateLimit(`inquiry:${hashIp(clientIp(request.headers))}`, 5, 600, failMode))) {
     return NextResponse.json(
       { error: 'We received several messages from this connection. Please wait a few minutes and try again. If you are in crisis, call 988 and press 1.' },
       { status: 429 },
@@ -182,7 +193,9 @@ export async function POST(request: Request) {
 
   await db.insert(inquiries).values({ id: randomUUID(), ...record })
 
-  if (!toEmail || !domain || !apiKey) {
+  // The record is already saved; a global hourly cap only limits notification email volume
+  // (and Resend quota) during a flood. Staff still see every submission in the inbox.
+  if (!toEmail || !domain || !apiKey || !(await withinRateLimit('inquiry-notifications:global', 60, 3600, 'closed'))) {
     return NextResponse.json({ ok: true, emailSent: false })
   }
 
@@ -206,7 +219,7 @@ export async function POST(request: Request) {
   })
 
   if (sendError) {
-    console.error('[v0] Resend notification failed after inquiry was saved:', sendError.message)
+    console.error('Resend notification failed after inquiry was saved:', sendError.name)
     return NextResponse.json({ ok: true, emailSent: false })
   }
 

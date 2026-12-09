@@ -1,51 +1,127 @@
 # Operations runbook
 
-## Environments
+> Never paste passwords, connection strings, tokens, or API keys into chat, tickets, pull requests, or logs.
+> Scripts in this repo print hostnames only.
 
-| Environment | Database | Auth secret |
+## Production GO / NO-GO
+
+| Decision | Status | Blocking items |
 |---|---|---|
-| Production | Neon `main` branch via integration-managed `DATABASE_URL` | `BETTER_AUTH_SECRET` |
-| Preview + Development | Neon `dev` branch via `SNS_DATABASE_URL` | `SNS_AUTH_SECRET` |
+| Merge PR #19 | **NO-GO** until both items are done → then **GO** | 1. Rotate the production database password (below). 2. Approve and apply the out-of-order webhook fix (DeepSec "bug" finding, one line). |
+| Accept live donations | **NO-GO** | Live keys split per environment, live webhook registered, `STRIPE_WEBHOOK_SECRET_LIVE` set, `DONATIONS_ENABLED=true`, and a successful $1 live gift plus refund. |
 
-`lib/db/index.ts` and `lib/auth.ts` prefer the `SNS_*` overrides when present. Production has no overrides, so it is unaffected by preview or local work.
+## Environments and credentials
+
+| Environment | Database | DB role | Auth secret | Stripe |
+|---|---|---|---|---|
+| Production | Neon `main` | `neondb_owner` via integration `DATABASE_URL` (move to a DML-only role after merge, see M3) | `BETTER_AUTH_SECRET` | **live only**; currently a test key, so donations stay closed |
+| Preview | Neon `dev` | `sns_preview_app` (DML only) via `SNS_DATABASE_URL` [preview] | `SNS_AUTH_SECRET` [preview] | **test only**; live keys are refused in code |
+| Development | Neon `dev` | `sns_development_app` (DML only) via `SNS_DATABASE_URL` [development] | `SNS_AUTH_SECRET` [development] | **test only** |
+| Dev migrations | Neon `dev` | `sns_dev_migrator` (owns dev tables) via `SNS_MIGRATION_DATABASE_URL` [development] | — | — |
+
+Verified on 2026-12-09:
+- Each non-production role connects to `dev`.
+- Each non-production role is **rejected by the production host**.
+- The two app roles cannot run DDL.
+
+## Credential rotation (production database). Requires approval.
+
+**Why:** the dev branch inherited the production `neondb_owner` password, and that value appeared in an AI chat transcript on 2026-12-09. Here is what the investigation found:
+- **Database objects:** no unexpected roles, functions, triggers, or schemas.
+- **Records:** no record was created or updated after the exposure.
+- **Neon control plane:** only compute start and suspend events, plus the `dev` branch creation.
+
+The Neon free plan keeps no connection or query logs, so read-only access can't be ruled out. **Rotate.**
+
+**Affected:**
+- **Production variables:** the Vercel Neon integration variables `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `POSTGRES_URL`, `POSTGRES_URL_NON_POOLING`, `POSTGRES_URL_NO_SSL`, `POSTGRES_PRISMA_URL`, `PGPASSWORD`, `POSTGRES_PASSWORD`. `PGUSER` and the host variables don't change.
+- **Consumers:** the production deployment, any **older preview deployments** (they still receive the integration variables), local `.env.development.local` copies, and the operator scripts run with `--production`.
+- **Not affected:** `BETTER_AUTH_SECRET`, the Stripe keys, and the Resend keys. None of them were ever displayed.
+
+**Sequence (Option A: fastest; expect up to ~2 minutes of failed new connections):**
+1. In Vercel → **Storage** → the Neon database → **Projects**, limit the connection to the **Production** environment only. This stops production credentials from reaching Preview and Development, which already use `SNS_DATABASE_URL`.
+2. In the Neon Console → Branches → `main` → **Create branch** `pre-rotation-YYYYMMDD` (an instant backup).
+3. Choose a low-traffic moment. In the Neon Console → `main` → **Roles** → `neondb_owner` → **Reset password**. Connections that are already open keep working.
+4. Confirm the integration synced the change: `vercel env ls production` should show a new updated time on `DATABASE_URL`. If it didn't, go to Neon Console → **Integrations** → Vercel → **Manage** → **Save** to force a resync.
+5. In Vercel → Deployments → the current production deployment → **Redeploy**. New instances read the new password.
+6. Verify: the homepage, `/donate`, and admin sign-in all load. The old password must now be rejected; test it with the old local `.env` before pulling the new one, and print only the result.
+7. Reset `neondb_owner` on the **dev** branch as well (Neon Console → `dev` → Roles). It still holds the old production value. Nothing in Vercel uses it.
+
+**Option B (zero downtime, after PR #19 merges; also fixes M3):**
+1. Create a `sns_prod_app` role on `main` with DML-only grants.
+2. Set `SNS_DATABASE_URL` for **Production** to that role, then redeploy. The app prefers `SNS_DATABASE_URL`.
+3. Keep `neondb_owner` for migrations only, and rotate it at will.
+
+**Recovery if production can't connect after a reset:**
+1. Check the integration sync (step 4).
+2. Force a resync and redeploy.
+3. After PR #19 merges, set a Production `SNS_DATABASE_URL` for a separately created role as a bypass.
+
+A reset password can't be changed back to the old value, so recovery always moves forward to the new credential.
 
 ## Database migrations
 
-Migrations live in `db/migrations/*.sql`, are additive, and are recorded in `schema_migrations`.
-
 ```bash
-pnpm db:migrate                         # dev branch (SNS_DATABASE_URL)
-pnpm db:migrate --production --dry-run  # list what production would apply
-pnpm db:migrate --production            # apply to production
+pnpm db:migrate                         # dev branch, runs as sns_dev_migrator
+pnpm db:migrate --production --dry-run  # strictly read-only (read-only transaction, creates nothing)
+pnpm db:migrate --production            # apply to production (after approval)
 ```
 
-Scripts refuse to touch production unless `--production` is passed.
+- All migrations are additive. 0003 backfills `livemode = false` on rows whose Checkout Session ID starts with `cs_test_`. All 12 production rows match, and none start with `cs_live_`.
+- The previous release's SQL keeps working against the migrated schema (covered by an automated test).
+- Incident note: before 2026-12-09, `--dry-run` created an empty `schema_migrations` table in production. It's harmless and unchanged, and the runner is now fixed.
 
-**Release order for this change:** run `pnpm db:migrate --production` **before** merging, because the new code reads the new tables (`staff_members`, `audit_log`, `stripe_events`, `rate_limits`, `rateLimit`).
+## Deployment sequence (after GO)
 
-## Donation reconciliation
+1. Apply the approved webhook ordering fix, then rerun `pnpm test` and `pnpm test:integration`.
+2. Complete the credential rotation (Option A) and confirm production is healthy.
+3. Create a Neon backup branch `pre-pr19` from `main`.
+4. Run `pnpm db:migrate --production --dry-run` and confirm it lists 0001 (a no-op), 0002, and 0003. Then apply.
+5. Confirm the **current** production site still works (public pages, admin sign-in, donate page).
+6. Merge PR #19 and wait for the Vercel deployment, then smoke-test:
+   - homepage and crisis bar;
+   - `/donate` shows **"Online giving is opening soon"** (production has a test key);
+   - admin sign-in goes to `/admin/verify-email`; the emailed link (sent through Resend) confirms the address, and the dashboard opens;
+   - the audit log shows `staff.verification.*`.
+7. Run `pnpm donations:reconcile --production --allow-test-mode` as a dry run, then with `--apply`. Rows are classified as test, and live revenue stays $0.00.
+8. Later: Option B app role, then the live-mode launch.
 
-```bash
-pnpm donations:reconcile --production          # dry run: counts only, no donor data printed
-pnpm donations:reconcile --production --apply  # update pending rows to match Stripe
-```
+## Going live with Stripe
 
-Rows are only updated, never deleted. Run after migrating.
+1. **Split the Stripe variables by environment.**
+   - Production gets live `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`.
+   - Preview and Development keep the test keys.
+   - The code refuses a live key outside production, but split the variables anyway.
+2. **Register the live webhook.** Use `https://www.shepherdsnotsheep.org/api/stripe/webhook` with these events:
+   - `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`
+   - `invoice.paid`, `invoice.payment_failed`
+   - `customer.subscription.updated`, `customer.subscription.deleted`
+   - `charge.refunded`
 
-## Stripe webhook
+   Set its signing secret as `STRIPE_WEBHOOK_SECRET_LIVE` (Production only). Preview uses `STRIPE_WEBHOOK_SECRET_TEST`, falling back to the legacy `STRIPE_WEBHOOK_SECRET`.
+3. **Activate.** Set `DONATIONS_ENABLED=true` for Production, redeploy, and make a $1 live gift. Confirm it shows as **Live / paid** on `/admin/donations`, then refund it and confirm it changes to `refunded`.
 
-Register `https://www.shepherdsnotsheep.org/api/stripe/webhook` in the Stripe Dashboard (in each mode you use) with these events, then set its signing secret as `STRIPE_WEBHOOK_SECRET` for Production:
-
-`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded`
+Guarantees enforced in code:
+- **Webhook mode check:** events whose `livemode` doesn't match the environment are rejected with a 400 and never recorded.
+- **Revenue definition:** revenue = `status = 'paid' AND livemode = true`. Test and unclassified rows are excluded from totals and receipts and labeled on the dashboard.
+- **Reconciliation:** the script refuses a production run with a test key unless `--allow-test-mode` is passed, then classifies those rows as test. It skips any row whose recorded mode conflicts with Stripe.
 
 ## Staff access
 
-`ADMIN_EMAIL` is always the owner. Everyone else must be invited before they can create an account:
+`ADMIN_EMAIL` is always the owner. Accounts can only be created with a **single-use invitation token** emailed to that exact address:
+- Tokens are 256-bit, stored as SHA-256 hashes only, and expire after 72 hours.
+- A new invitation cancels any earlier one for the same address.
+- Accepting an invitation verifies the email.
+
+Staff whose email isn't verified can sign in but only reach `/admin/verify-email`. They receive a 30-minute single-use link, rate-limited to 3 per hour per user. Confirming uses a POST, so email link scanners can't use up the token.
 
 ```bash
-pnpm staff:grant person@example.org case_manager --production
-pnpm staff:grant person@example.org --revoke --production
+pnpm staff:grant person@example.org case_manager --production    # invite (emailed via Resend)
+pnpm staff:grant person@example.org --revoke --production        # revoke and cancel pending links
+pnpm staff:grant person@example.org --mark-verified --confirm --production   # break-glass, audited
 ```
+
+Use break-glass only if Resend can't deliver **and** you have confirmed the person's identity out of band. Outside production, all staff email goes to the `mail_outbox` table and never reaches a real inbox.
 
 | Role | Inquiries | Notes | Archive / export | Donations | Email | Audit log |
 |---|---|---|---|---|---|---|
@@ -54,13 +130,79 @@ pnpm staff:grant person@example.org --revoke --production
 | finance | no | no | no | yes | no | no |
 | editor | no | no | no | no | no | no |
 
+## Abuse protection
+
+| Endpoint | BotID | Rate limit | If the limiter's database is down |
+|---|---|---|---|
+| Assistance requests (`/api/inquiries`, type `assistance`) | yes | 5 / 10 min per IP | **open**, so a veteran is never blocked |
+| Contact and volunteer forms | yes | 5 / 10 min per IP | closed |
+| Notification emails from intake | — | 60 / hour globally (the record is always saved) | closed |
+| Donation checkout (server action on `/donate`) | yes | 10 / 10 min per IP | closed |
+| Sign-in and sign-up (`/api/auth/*/email`) | yes | Better Auth database limiter (10 / 5 min, 5 / hour) | closed |
+| Invitation acceptance and email verification | yes | 10 / 10 min per IP (+ 3 / hour per user for sends) | closed |
+
+BotID is invisible and has no CAPTCHA, so it doesn't affect screen-reader or keyboard users. When BotID blocks a submission, the message includes the Crisis Line and the contact email.
+
 ## Backup and recovery
 
-- Neon keeps point-in-time history for the project. To recover, create a branch from a timestamp before the incident in the Neon console, verify it, then restore.
-- Archived inquiries are soft-deleted (`deleted_at`) and can be restored with `update inquiries set deleted_at = null, deleted_by = null where id = '…'`.
+- **Current coverage:** Neon free plan with a **6-hour** restore window (`history_retention_seconds = 21600`, verified).
+- **Options:**
+  - **Launch plan:** up to a 7-day window. Restore history costs $0.20/GB-month; the database is about 33 MB, so roughly cents per month plus usage-based compute.
+  - **Scale plan:** up to 30 days.
+  - Snapshot branches are free within the 10-branch limit.
+- **Recommended:** a 7-day restore window, a manual snapshot branch before every migration or rotation, and a nightly **encrypted** logical backup.
+  - The backup would be `pg_dump`, encrypted with `age` using a public key whose private key the owner holds offline, uploaded to private storage, and kept for 30 days.
+  - Unencrypted exports are never made.
+  - Nightly encrypted backups are not implemented yet; they need a backup key and your approval.
+- **Restore drill (tested 2026-12-09 on `dev`):**
+  1. Created branch `restore-test` from `dev`.
+  2. Wrote a sentinel row to `dev` afterward.
+  3. Confirmed the copy matched the snapshot across 7 tables plus a donation checksum, and didn't contain the later write.
+  4. Deleted the branch.
+
+  The production steps are the same: create a branch from `main` at the incident timestamp (Neon Console → Branches → Create branch → "Point in time"), verify it, then use **Restore** on `main` from that branch.
+- Archived inquiries can be restored by setting `deleted_at` back to null.
+
+## Tests
+
+```bash
+pnpm test               # unit tests: test/live policy, revenue math, tokens, rate-limit failure modes
+pnpm test:integration   # needs `pnpm dev`; refuses to run against the production host
+```
+
+The integration suite covers:
+- production isolation, and backward compatibility with the previous release's SQL;
+- webhook mode mismatch, mode conflict, duplicate events, and forged signatures;
+- invitation abuse: no token, a token used for another address, reuse, expiry, and reissue;
+- verification: unverified redirect, single-use, and expiry;
+- live-only revenue on the dashboard;
+- bootstrap owner access, including break-glass recovery.
 
 ## Rollback
 
-1. Use Vercel **Instant Rollback** to the previous production deployment.
-2. The migration is additive, so the previous code keeps working against the migrated schema. Leave it in place.
-3. If you remove `SNS_DATABASE_URL` / `SNS_AUTH_SECRET`, Preview and Development fall back to production. Do not remove them without replacing them.
+- **Code:** Vercel Instant Rollback to the previous production deployment. The schema changes are additive, so no database rollback is needed.
+- **Data:** restore from the `pre-pr19` branch.
+- **Classification:** `update donations set livemode = null where …` returns rows to unclassified. They're still excluded from revenue.
+- Don't delete the `SNS_*` variables without replacing them. If they're missing, Preview and Development fall back to the integration variables until those are limited to Production (rotation step 1).
+
+## Operating costs
+
+| Item | Monthly |
+|---|---|
+| Vercel BotID (basic), Better Auth, rate limiting, test suites | $0 |
+| Resend (invitations, verification, notifications) | $0 within the free tier |
+| Neon Launch plan for a 7-day restore window | Usage-based; history about $0.20/GB-month. Check the current plan minimum on neon.com/pricing |
+| Encrypted nightly backups (GitHub Actions + private storage) | $0 to a few cents at this size |
+
+## Remaining items
+
+- **Production DB password rotation:** pending your approval.
+- **Out-of-order webhook bug:** fix pending your approval.
+- **App role privileges:** production still connects as the owner role (fixed by Option B after merge).
+- **Credentials outside Vercel:** the dev branch owner password still equals the old production value (rotation step 7).
+- **Older preview deployments:** they can still reach production until the integration is limited to Production (rotation step 1).
+- **Email domain:** DMARC is `p=none`. Add an `rua` reporting address, then move to `quarantine`.
+- **Staff MFA:** none yet. Better Auth `twoFactor` is recommended for owners and case managers.
+- **Firewall:** no Vercel Firewall custom rules yet. The CSP is report-only.
+- **Duplicate host:** `veterans.shepherdsnotsheep.org` serves a duplicate site and should redirect to `www`.
+- **Unused variables and schema:** remove `STRIPE_MCP_KEY`, `API_KEY`, `VITE_NEON_AUTH_URL`, `NEON_AUTH_BASE_URL`, and `NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL`. The unused `neon_auth` schema exists in production.

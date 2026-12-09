@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { CircleCheck, Clock, CircleAlert } from 'lucide-react'
+import { CircleCheck, Clock, CircleAlert, FlaskConical } from 'lucide-react'
 import { Container, PageHero } from '@/components/site-sections'
 import { stripe } from '@/lib/stripe'
 
@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: 'Thank you', robots: { index: false, 
 
 type ThankYouProps = { searchParams: Promise<{ session_id?: string }> }
 
-type Outcome = { tone: 'confirmed' | 'processing' | 'unknown'; title: string; body: string }
+type Outcome = { tone: 'confirmed' | 'processing' | 'unknown' | 'test'; title: string; body: string }
 
 /** Reads the session from Stripe to describe the outcome. It never updates donation records. */
 async function describeOutcome(sessionId: string | undefined): Promise<Outcome> {
@@ -18,6 +18,9 @@ async function describeOutcome(sessionId: string | undefined): Promise<Outcome> 
     const session = await stripe.checkout.sessions.retrieve(sessionId)
     const amount = typeof session.amount_total === 'number' ? (session.amount_total / 100).toLocaleString('en-US', { style: 'currency', currency: (session.currency ?? 'usd').toUpperCase() }) : null
     const cadence = session.mode === 'subscription' ? ' monthly' : ''
+    if (!session.livemode) {
+      return { tone: 'test', title: 'Test transaction recorded.', body: `This${cadence} checkout${amount ? ` of ${amount}` : ''} ran in Stripe test mode. No real card was charged, no tax receipt is issued, and it is not counted as a donation.` }
+    }
     if (session.status === 'complete' && session.payment_status === 'paid') {
       return { tone: 'confirmed', title: 'Thank you. Your gift is confirmed.', body: `Stripe confirmed your${cadence} donation${amount ? ` of ${amount}` : ''}. A receipt is on its way to your email.` }
     }
@@ -30,7 +33,7 @@ async function describeOutcome(sessionId: string | undefined): Promise<Outcome> 
   }
 }
 
-const icons = { confirmed: CircleCheck, processing: Clock, unknown: CircleAlert }
+const icons = { confirmed: CircleCheck, processing: Clock, unknown: CircleAlert, test: FlaskConical }
 
 export default async function ThankYouPage({ searchParams }: ThankYouProps) {
   const { session_id: sessionId } = await searchParams
@@ -47,7 +50,7 @@ export default async function ThankYouPage({ searchParams }: ThankYouProps) {
             <h2 className="text-2xl font-semibold text-foreground text-balance">{outcome.title}</h2>
           </div>
           <p className="text-base leading-7 text-muted-foreground text-pretty">{outcome.body}</p>
-          <p className="text-sm leading-6 text-muted-foreground">Shepherds Not Sheep is an IRS-recognized 501(c)(3) nonprofit. Donations are tax-deductible to the extent allowed by law. Questions about your gift? <Link href="/contact" className="font-semibold text-primary underline underline-offset-4">Contact us</Link>.</p>
+          {outcome.tone !== 'test' && <p className="text-sm leading-6 text-muted-foreground">Shepherds Not Sheep is an IRS-recognized 501(c)(3) nonprofit. Donations are tax-deductible to the extent allowed by law. Questions about your gift? <Link href="/contact" className="font-semibold text-primary underline underline-offset-4">Contact us</Link>.</p>}
           <div className="flex flex-wrap gap-3 pt-2">
             <Link href="/" className="inline-flex min-h-11 items-center rounded-sm bg-primary px-5 text-sm font-semibold text-primary-foreground">Return home</Link>
             <Link href="/transparency" className="inline-flex min-h-11 items-center rounded-sm border border-primary px-5 text-sm font-semibold text-primary">See how we report</Link>

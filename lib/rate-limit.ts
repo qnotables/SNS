@@ -1,13 +1,11 @@
 import 'server-only'
 
 import { pool } from '@/lib/db'
+import { evaluateRateLimit, type FailMode } from '@/lib/rate-limit-core'
 
-/**
- * Fixed-window limiter stored in Postgres so it holds across serverless instances.
- * Fails open: a database hiccup must never block a veteran from asking for help.
- */
-export async function withinRateLimit(key: string, limit: number, windowSeconds: number): Promise<boolean> {
-  try {
+/** Fixed-window limiter stored in Postgres so it holds across serverless instances. */
+export async function withinRateLimit(key: string, limit: number, windowSeconds: number, failMode: FailMode = 'closed'): Promise<boolean> {
+  const allowed = await evaluateRateLimit(async () => {
     const result = await pool.query<{ count: number }>(
       `insert into rate_limits (key, count, window_start) values ($1, 1, now())
        on conflict (key) do update set
@@ -16,9 +14,7 @@ export async function withinRateLimit(key: string, limit: number, windowSeconds:
        returning count`,
       [key, windowSeconds],
     )
-    return result.rows[0].count <= limit
-  } catch (error) {
-    console.error('Rate limiter unavailable:', error instanceof Error ? error.message : 'unknown error')
-    return true
-  }
+    return result.rows[0].count
+  }, limit, failMode)
+  return allowed
 }
