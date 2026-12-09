@@ -1,8 +1,9 @@
 import type { Metadata } from 'next'
+import { pageMetadata } from '@/lib/seo'
 import { Container, PageHero, SectionHeading, StatusRow } from '@/components/site-sections'
 import { DonationForm } from '@/components/donation-form'
 
-export const metadata: Metadata = { title: 'Donate' }
+export const metadata: Metadata = pageMetadata('Donate', 'Make a secure one-time or monthly gift to Shepherds Not Sheep, an IRS-recognized 501(c)(3) nonprofit. Donations are tax-deductible to the extent allowed by law.', '/donate')
 
 type DonatePageProps = { searchParams: Promise<{ success?: string; canceled?: string }> }
 

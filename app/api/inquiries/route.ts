@@ -3,6 +3,9 @@ import { NextResponse } from 'next/server'
 import { Resend } from 'resend'
 import { db } from '@/lib/db'
 import { inquiries } from '@/lib/db/schema'
+import { withinRateLimit } from '@/lib/rate-limit'
+import { clientIp, hashIp } from '@/lib/request'
+import { cleanText, escapeHtml, isEmail } from '@/lib/validation'
 
 type InquiryType = 'assistance' | 'involve' | 'contact'
 
@@ -11,21 +14,7 @@ type FieldRow = { label: string; value: string }
 const MAX_FIELD_LENGTH = 4000
 
 function clean(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  return value.trim().slice(0, MAX_FIELD_LENGTH)
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;')
-}
-
-function isEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+  return cleanText(value, MAX_FIELD_LENGTH)
 }
 
 type InquiryRecord = {
@@ -182,6 +171,13 @@ export async function POST(request: Request) {
   const { rows, error, replyTo, record } = buildRows(type, body)
   if (error || !record) {
     return NextResponse.json({ error: error || 'Invalid request.' }, { status: 400 })
+  }
+
+  if (!(await withinRateLimit(`inquiry:${hashIp(clientIp(request.headers))}`, 5, 600))) {
+    return NextResponse.json(
+      { error: 'We received several messages from this connection. Please wait a few minutes and try again. If you are in crisis, call 988 and press 1.' },
+      { status: 429 },
+    )
   }
 
   await db.insert(inquiries).values({ id: randomUUID(), ...record })

@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
-import { headers } from 'next/headers'
 import { Resend } from 'resend'
-import { auth } from '@/lib/auth'
+import { denied, readJson } from '@/lib/admin-response'
+import { recordAudit } from '@/lib/audit'
+import { authorize } from '@/lib/authz'
 import { db } from '@/lib/db'
 import { outboundEmails } from '@/lib/db/schema'
+import { emailPattern } from '@/lib/validation'
 
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const MAX_RECIPIENTS = 50
 
 function emailsFrom(value: unknown) {
   return String(value ?? '')
@@ -15,20 +17,12 @@ function emailsFrom(value: unknown) {
     .filter(Boolean)
 }
 
-function isAdmin(email: string) {
-  return email.toLowerCase() === process.env.ADMIN_EMAIL?.toLowerCase()
-}
-
 export async function POST(request: Request) {
-  const session = await auth.api.getSession({ headers: await headers() })
-  if (!session?.user || !isAdmin(session.user.email)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const authorization = await authorize('email:send')
+  if ('status' in authorization) return denied(authorization.status)
 
-  let body: Record<string, unknown>
-  try {
-    body = (await request.json()) as Record<string, unknown>
-  } catch {
-    return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
-  }
+  const body = await readJson(request)
+  if (!body) return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
 
   const from = String(body.from ?? '').trim()
   const to = emailsFrom(body.to)
@@ -40,6 +34,7 @@ export async function POST(request: Request) {
 
   if (!from || !emailPattern.test(from) || !domain || from.toLowerCase().split('@')[1] !== domain) return NextResponse.json({ error: `From must use a verified @${domain || 'sending'} domain.` }, { status: 400 })
   if (!to.length || to.some((email) => !emailPattern.test(email)) || cc.some((email) => !emailPattern.test(email))) return NextResponse.json({ error: 'Enter valid To and CC email addresses.' }, { status: 400 })
+  if (to.length + cc.length > MAX_RECIPIENTS) return NextResponse.json({ error: `Send to at most ${MAX_RECIPIENTS} recipients at a time.` }, { status: 400 })
   if (!subject || subject.length > 200) return NextResponse.json({ error: 'Subject is required and must be 200 characters or fewer.' }, { status: 400 })
   if (!textBody && !htmlBody) return NextResponse.json({ error: 'Add a text or HTML body.' }, { status: 400 })
   if (htmlBody.length > 500_000 || textBody.length > 100_000) return NextResponse.json({ error: 'The email body is too large.' }, { status: 400 })
@@ -54,8 +49,10 @@ export async function POST(request: Request) {
     : { from, to, ...(cc.length ? { cc } : {}), subject, text: textBody }
   const result = await resend.emails.send(emailPayload, { idempotencyKey: `admin-email/${id}` })
 
+  await recordAudit(authorization.staff, { action: result.error ? 'email.send.failed' : 'email.send', targetType: 'outbound_email', targetId: id, metadata: { recipients: to.length + cc.length } })
+
   if (result.error) {
-    console.error('[v0] Resend email send failed:', result.error)
+    console.error('Resend email send failed:', result.error.name)
     await db.insert(outboundEmails).values({ id, fromEmail: from, toEmails: to.join(', '), ccEmails: cc.length ? cc.join(', ') : null, subject, textBody: textBody || null, htmlBody: htmlBody || null, status: 'failed', errorMessage: result.error.message })
     const statusCode = typeof result.error.statusCode === 'number' ? result.error.statusCode : undefined
     return NextResponse.json(

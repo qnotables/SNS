@@ -6,7 +6,12 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "donations:reconcile": "tsx scripts/reconcile-donations.ts",
+    "staff:grant": "tsx scripts/grant-staff.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -14,7 +19,6 @@
     "better-auth": "^1.7.19",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "cn": "^0.5.2",
     "drizzle-orm": "^0.45.4",
     "lucide-react": "^1.70.0",
     "next": "16.4.6",

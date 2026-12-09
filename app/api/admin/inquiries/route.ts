@@ -1,53 +1,49 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
-import { headers } from 'next/headers'
+import { and, eq, isNull } from 'drizzle-orm'
 import { NextResponse } from 'next/server'
-import { auth } from '@/lib/auth'
+import { denied, readJson } from '@/lib/admin-response'
+import { recordAudit } from '@/lib/audit'
+import { authorize } from '@/lib/authz'
 import { db } from '@/lib/db'
-import { inquiryNotes, inquiryReplies, inquiries } from '@/lib/db/schema'
+import { inquiryNotes, inquiries } from '@/lib/db/schema'
+import { cleanText, isRecordId } from '@/lib/validation'
 
-function isAdmin(email: string) {
-  return email.toLowerCase() === process.env.ADMIN_EMAIL?.toLowerCase()
-}
-
-async function requireAdmin() {
-  const session = await auth.api.getSession({ headers: await headers() })
-  return session?.user && isAdmin(session.user.email) ? session.user : null
+async function findActiveInquiry(inquiryId: string) {
+  const [inquiry] = await db
+    .select({ id: inquiries.id })
+    .from(inquiries)
+    .where(and(eq(inquiries.id, inquiryId), isNull(inquiries.deletedAt)))
+    .limit(1)
+  return inquiry
 }
 
 export async function POST(request: Request) {
-  if (!(await requireAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const result = await authorize('inquiries:write')
+  if ('status' in result) return denied(result.status)
 
-  let body: Record<string, unknown>
-  try {
-    body = (await request.json()) as Record<string, unknown>
-  } catch {
-    return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
-  }
+  const body = await readJson(request)
+  if (!body) return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
 
-  const inquiryId = typeof body.inquiryId === 'string' ? body.inquiryId.trim() : ''
-  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 5000) : ''
-  if (!inquiryId || !note) return NextResponse.json({ error: 'Inquiry and note are required.' }, { status: 400 })
-
-  const [inquiry] = await db.select({ id: inquiries.id }).from(inquiries).where(eq(inquiries.id, inquiryId)).limit(1)
-  if (!inquiry) return NextResponse.json({ error: 'Inquiry not found.' }, { status: 404 })
+  const inquiryId = cleanText(body.inquiryId, 100)
+  const note = cleanText(body.note, 5000)
+  if (!isRecordId(inquiryId) || !note) return NextResponse.json({ error: 'Inquiry and note are required.' }, { status: 400 })
+  if (!(await findActiveInquiry(inquiryId))) return NextResponse.json({ error: 'Inquiry not found.' }, { status: 404 })
 
   const [created] = await db.insert(inquiryNotes).values({ id: randomUUID(), inquiryId, note }).returning()
+  await recordAudit(result.staff, { action: 'inquiry.note.create', targetType: 'inquiry', targetId: inquiryId })
   return NextResponse.json({ ok: true, note: created })
 }
 
+/** Soft delete: the record is hidden from staff views but retained so it can be recovered. */
 export async function DELETE(request: Request) {
-  if (!(await requireAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const inquiryId = new URL(request.url).searchParams.get('inquiryId')?.trim()
-  if (!inquiryId) return NextResponse.json({ error: 'Inquiry is required.' }, { status: 400 })
+  const result = await authorize('inquiries:delete')
+  if ('status' in result) return denied(result.status)
 
-  const [inquiry] = await db.select({ id: inquiries.id }).from(inquiries).where(eq(inquiries.id, inquiryId)).limit(1)
-  if (!inquiry) return NextResponse.json({ error: 'Inquiry not found.' }, { status: 404 })
+  const inquiryId = new URL(request.url).searchParams.get('inquiryId')?.trim() ?? ''
+  if (!isRecordId(inquiryId)) return NextResponse.json({ error: 'Inquiry is required.' }, { status: 400 })
+  if (!(await findActiveInquiry(inquiryId))) return NextResponse.json({ error: 'Inquiry not found.' }, { status: 404 })
 
-  await db.transaction(async (tx) => {
-    await tx.delete(inquiryNotes).where(eq(inquiryNotes.inquiryId, inquiryId))
-    await tx.delete(inquiryReplies).where(eq(inquiryReplies.inquiryId, inquiryId))
-    await tx.delete(inquiries).where(and(eq(inquiries.id, inquiryId)))
-  })
+  await db.update(inquiries).set({ deletedAt: new Date(), deletedBy: result.staff.email }).where(eq(inquiries.id, inquiryId))
+  await recordAudit(result.staff, { action: 'inquiry.archive', targetType: 'inquiry', targetId: inquiryId })
   return NextResponse.json({ ok: true })
 }

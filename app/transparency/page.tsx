@@ -1,7 +1,8 @@
 import type { Metadata } from 'next'
+import { pageMetadata } from '@/lib/seo'
 import { Container, Eyebrow, PageHero, SectionHeading, StatusRow } from '@/components/site-sections'
 
-export const metadata: Metadata = { title: 'Transparency' }
+export const metadata: Metadata = pageMetadata('Transparency', 'A public record of what Shepherds Not Sheep operates today, what is still planned, and how the organization reports on its nonprofit status and finances.', '/transparency')
 
 const LAST_UPDATED = 'November 1, 2026'
 

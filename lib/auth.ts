@@ -1,8 +1,13 @@
 import { betterAuth } from 'better-auth'
+import { APIError } from 'better-auth/api'
 import { pool } from '@/lib/db'
+import { findStaffRole } from '@/lib/staff'
 
 export const auth = betterAuth({
   database: pool,
+  // Preview and Development get their own secret (SNS_AUTH_SECRET) so a session
+  // minted outside production can never be replayed against production.
+  secret: process.env.SNS_AUTH_SECRET || process.env.BETTER_AUTH_SECRET,
   baseURL:
     process.env.BETTER_AUTH_URL ??
     (process.env.VERCEL_PROJECT_PRODUCTION_URL
@@ -13,6 +18,37 @@ export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
     autoSignIn: true,
+    minPasswordLength: 12,
+  },
+  databaseHooks: {
+    user: {
+      create: {
+        // This site has no public accounts. Sign-up only succeeds for the bootstrap
+        // owner (ADMIN_EMAIL) or an email an owner has invited into staff_members.
+        before: async (user) => {
+          if (!(await findStaffRole(user.email))) {
+            throw new APIError('FORBIDDEN', { message: 'Account creation is limited to invited staff.' })
+          }
+        },
+      },
+      update: {
+        before: async (user) => {
+          if (typeof user.email === 'string') {
+            throw new APIError('FORBIDDEN', { message: 'Email changes are not permitted.' })
+          }
+        },
+      },
+    },
+  },
+  rateLimit: {
+    enabled: true,
+    storage: 'database',
+    window: 60,
+    max: 60,
+    customRules: {
+      '/sign-in/email': { window: 300, max: 10 },
+      '/sign-up/email': { window: 3600, max: 5 },
+    },
   },
   trustedOrigins: [
     ...(process.env.NODE_ENV === 'development'
@@ -27,6 +63,7 @@ export const auth = betterAuth({
     ...(process.env.NODE_ENV === 'production'
       ? [
           ...(process.env.VERCEL_URL ? [`https://${process.env.VERCEL_URL}`] : []),
+          ...(process.env.VERCEL_BRANCH_URL ? [`https://${process.env.VERCEL_BRANCH_URL}`] : []),
           ...(process.env.VERCEL_PROJECT_PRODUCTION_URL
             ? [`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`]
             : []),
@@ -40,6 +77,8 @@ export const auth = betterAuth({
   ...(process.env.NODE_ENV === 'development'
     ? {
         advanced: {
+          // Required by the cross-site v0 preview iframe. Without these
+          // attributes, login succeeds but the next request appears signed out.
           defaultCookieAttributes: {
             sameSite: 'none' as const,
             secure: true,
