@@ -3,7 +3,7 @@ import { homeDescription, safeJsonLd, siteName, siteUrl } from '@/lib/seo'
 export function OrganizationData() {
   const data = {
     '@context': 'https://schema.org', '@graph': [
-      { '@type': 'Organization', '@id': `${siteUrl}/#organization`, name: siteName, url: siteUrl, description: homeDescription, logo: `${siteUrl}/images/sns-logo.png`, email: 'contact@shepherdsnotsheep.org', sameAs: ['https://facebook.com/profile.php?id=61595803334794'] },
+      { '@type': ['Organization', 'NGO'], '@id': `${siteUrl}/#organization`, name: siteName, url: siteUrl, description: homeDescription, nonprofitStatus: 'Nonprofit501c3', areaServed: { '@type': 'Country', name: 'United States' }, logo: `${siteUrl}/images/sns-logo.png`, email: 'contact@shepherdsnotsheep.org', sameAs: ['https://facebook.com/profile.php?id=61595803334794'] },
       { '@type': 'WebSite', '@id': `${siteUrl}/#website`, name: siteName, url: siteUrl, publisher: { '@id': `${siteUrl}/#organization` } },
     ],
   }

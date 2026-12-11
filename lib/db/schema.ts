@@ -1,4 +1,4 @@
-import { boolean, integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
+import { boolean, integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 
 export const user = pgTable('user', {
   id: text('id').primaryKey(),
@@ -59,6 +59,12 @@ export const donations = pgTable('donations', {
   donationType: text('donation_type').notNull(),
   program: text('program'),
   status: text('status').notNull().default('pending'),
+  stripeInvoiceId: text('stripe_invoice_id').unique(),
+  subscriptionStatus: text('subscription_status'),
+  amountReceived: integer('amount_received'),
+  statusReason: text('status_reason'),
+  parentDonationId: text('parent_donation_id'),
+  livemode: boolean('livemode'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
@@ -78,8 +84,58 @@ export const inquiries = pgTable('inquiries', {
   heardFrom: text('heard_from'),
   message: text('message').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: text('deleted_by'),
 })
 
+export const staffMembers = pgTable('staff_members', {
+  email: text('email').primaryKey(),
+  role: text('role').notNull(),
+  invitedBy: text('invited_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+})
+
+export const auditLog = pgTable('audit_log', {
+  id: text('id').primaryKey(),
+  actorUserId: text('actor_user_id'),
+  actorEmail: text('actor_email'),
+  action: text('action').notNull(),
+  targetType: text('target_type'),
+  targetId: text('target_id'),
+  metadata: jsonb('metadata'),
+  ipHash: text('ip_hash'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+export const stripeEvents = pgTable('stripe_events', {
+  id: text('id').primaryKey(),
+  type: text('type').notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+export const staffTokens = pgTable('staff_tokens', {
+  id: text('id').primaryKey(),
+  purpose: text('purpose').notNull(),
+  email: text('email').notNull(),
+  role: text('role'),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  createdBy: text('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+export const mailOutbox = pgTable('mail_outbox', {
+  id: text('id').primaryKey(),
+  toEmail: text('to_email').notNull(),
+  subject: text('subject').notNull(),
+  textBody: text('text_body').notNull(),
+  purpose: text('purpose').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+export type AuditEntry = typeof auditLog.$inferSelect
 export type Donation = typeof donations.$inferSelect
 export const inquiryReplies = pgTable('inquiry_replies', {
   id: text('id').primaryKey(),
