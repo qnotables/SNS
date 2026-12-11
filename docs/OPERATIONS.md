@@ -7,7 +7,7 @@
 
 | Decision | Status | Blocking items |
 |---|---|---|
-| Merge PR #19 | **NO-GO** until both items are done → then **GO** | 1. Rotate the production database password (below). 2. Approve and apply the out-of-order webhook fix (DeepSec "bug" finding, one line). |
+| Merge PR #19 | **NO-GO** until the rotation is done → then **GO** | Rotate the production database password (below). The out-of-order webhook fix is applied and tested. |
 | Accept live donations | **NO-GO** | Live keys split per environment, live webhook registered, `STRIPE_WEBHOOK_SECRET_LIVE` set, `DONATIONS_ENABLED=true`, and a successful $1 live gift plus refund. |
 
 ## Environments and credentials
@@ -73,7 +73,7 @@ pnpm db:migrate --production            # apply to production (after approval)
 
 ## Deployment sequence (after GO)
 
-1. Apply the approved webhook ordering fix, then rerun `pnpm test` and `pnpm test:integration`.
+1. Rerun `pnpm test` and `pnpm test:integration`.
 2. Complete the credential rotation (Option A) and confirm production is healthy.
 3. Create a Neon backup branch `pre-pr19` from `main`.
 4. Run `pnpm db:migrate --production --dry-run` and confirm it lists 0001 (a no-op), 0002, and 0003. Then apply.
@@ -172,7 +172,7 @@ pnpm test:integration   # needs `pnpm dev`; refuses to run against the productio
 
 The integration suite covers:
 - production isolation, and backward compatibility with the previous release's SQL;
-- webhook mode mismatch, mode conflict, duplicate events, and forged signatures;
+- webhook mode mismatch, mode conflict, duplicate events, out-of-order events, and forged signatures;
 - invitation abuse: no token, a token used for another address, reuse, expiry, and reissue;
 - verification: unverified redirect, single-use, and expiry;
 - live-only revenue on the dashboard;
@@ -197,7 +197,6 @@ The integration suite covers:
 ## Remaining items
 
 - **Production DB password rotation:** pending your approval.
-- **Out-of-order webhook bug:** fix pending your approval.
 - **App role privileges:** production still connects as the owner role (fixed by Option B after merge).
 - **Credentials outside Vercel:** the dev branch owner password still equals the old production value (rotation step 7).
 - **Older preview deployments:** they can still reach production until the integration is limited to Production (rotation step 1).

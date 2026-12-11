@@ -136,6 +136,16 @@ describe('Stripe webhook test/live isolation', () => {
     assert.equal((await row(`${RUN}-wh-dup`)).status, 'processing', 'replayed event must not be re-applied')
   })
 
+  it('never moves a paid donation backwards when checkout events arrive out of order', async () => {
+    await insert(`${RUN}-wh-order`, false)
+    assert.equal((await send('checkout.session.async_payment_succeeded', session(`${RUN}-wh-order`))).status, 200)
+    assert.equal((await row(`${RUN}-wh-order`)).status, 'paid')
+    assert.equal((await send('checkout.session.completed', session(`${RUN}-wh-order`, { payment_status: 'unpaid' }))).status, 200)
+    assert.equal((await row(`${RUN}-wh-order`)).status, 'paid', 'a late unpaid snapshot must not downgrade a paid gift')
+    assert.equal((await send('checkout.session.expired', session(`${RUN}-wh-order`, { status: 'expired', payment_status: 'unpaid' }))).status, 200)
+    assert.equal((await row(`${RUN}-wh-order`)).status, 'paid')
+  })
+
   it('rejects a forged signature', async () => {
     const response = await fetch(`${BASE}/api/stripe/webhook`, { method: 'POST', headers: { 'stripe-signature': 't=1,v1=deadbeef' }, body: '{}' })
     assert.equal(response.status, 400)

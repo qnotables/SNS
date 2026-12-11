@@ -29,6 +29,11 @@ async function handleCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, e
     ? { status: 'failed' as const, reason: 'async_payment_failed' }
     : statusFromCheckoutSession(session, stored)
 
+  // Stripe does not guarantee event order. Once a gift is paid, a late checkout event
+  // (e.g. `completed` with payment_status 'unpaid') must not move it backwards; only a
+  // refund, handled by `charge.refunded`, may change a paid row.
+  const protectedStatuses = derived.status === 'paid' ? terminalStatuses : [...terminalStatuses, 'paid']
+
   await tx
     .update(donations)
     .set({
@@ -43,7 +48,7 @@ async function handleCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, e
       livemode: session.livemode,
       updatedAt: new Date(),
     })
-    .where(and(eq(donations.id, donationId), notInArray(donations.status, terminalStatuses)))
+    .where(and(eq(donations.id, donationId), notInArray(donations.status, protectedStatuses)))
 }
 
 /** Monthly renewals: one row per paid or failed invoice, linked to the original gift. */
