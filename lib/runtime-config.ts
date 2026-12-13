@@ -2,6 +2,7 @@ export type RuntimeEnvironment = {
   [key: string]: string | undefined
   VERCEL_ENV?: string
   SNS_DATABASE_URL?: string
+  SNS_MIGRATION_DATABASE_URL?: string
   DATABASE_URL?: string
   SNS_AUTH_SECRET?: string
   BETTER_AUTH_SECRET?: string
@@ -21,9 +22,13 @@ function requiredValue(name: string, value: string | undefined, deployment: stri
 
 export function databaseUrlForEnvironment(env: RuntimeEnvironment = process.env) {
   const deployment = deploymentKind(env)
-  return deployment === 'production'
-    ? requiredValue('DATABASE_URL', env.DATABASE_URL, 'production')
-    : requiredValue('SNS_DATABASE_URL', env.SNS_DATABASE_URL, 'non-production')
+  if (deployment === 'production') {
+    const productionAppUrl = env.SNS_DATABASE_URL
+    return productionAppUrl
+      ? requiredValue('SNS_DATABASE_URL', productionAppUrl, 'production')
+      : requiredValue('DATABASE_URL', env.DATABASE_URL, 'production')
+  }
+  return requiredValue('SNS_DATABASE_URL', env.SNS_DATABASE_URL, 'non-production')
 }
 
 export function authSecretForEnvironment(env: RuntimeEnvironment = process.env) {

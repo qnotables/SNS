@@ -3,12 +3,21 @@ import { describe, it } from 'node:test'
 import { evaluateRateLimit } from '../../lib/rate-limit-core'
 import { generateToken, hashToken, isWellFormedToken, tokenLifetimes } from '../../lib/token-crypto'
 import { authSecretForEnvironment, databaseUrlForEnvironment } from '../../lib/runtime-config'
+import { resolveTargetDatabase } from '../../scripts/target-database'
 import { createCmsEditorSession, createCmsEditorTicket, verifyCmsEditorToken } from '../../lib/cms-editor-token'
 
 describe('Runtime database and auth credential isolation', () => {
   it('uses only Production database and auth secrets in Production', () => {
-    assert.equal(databaseUrlForEnvironment({ VERCEL_ENV: 'production', DATABASE_URL: 'postgres://prod', SNS_DATABASE_URL: 'postgres://dev' }), 'postgres://prod')
+    assert.equal(databaseUrlForEnvironment({ VERCEL_ENV: 'production', DATABASE_URL: 'postgres://prod' }), 'postgres://prod')
     assert.equal(authSecretForEnvironment({ VERCEL_ENV: 'production', BETTER_AUTH_SECRET: 'prod-secret', SNS_AUTH_SECRET: 'dev-secret' }), 'prod-secret')
+  })
+
+  it('prefers the DML-only SNS URL for production app data and keeps DATABASE_URL for migrations', () => {
+    const env = { VERCEL_ENV: 'production', DATABASE_URL: 'postgres://owner@prod.example/db', SNS_DATABASE_URL: 'postgres://app@prod.example/db' }
+    assert.equal(databaseUrlForEnvironment(env), env.SNS_DATABASE_URL)
+    assert.equal(resolveTargetDatabase(['--production'], { purpose: 'data', env }).url, env.SNS_DATABASE_URL)
+    assert.equal(resolveTargetDatabase(['--production'], { purpose: 'migrate', env }).url, env.DATABASE_URL)
+    assert.equal(resolveTargetDatabase(['--production'], { purpose: 'data', env: { VERCEL_ENV: 'production', DATABASE_URL: env.DATABASE_URL } }).url, env.DATABASE_URL)
   })
 
   it('uses only SNS database and auth values outside Production', () => {
@@ -21,8 +30,9 @@ describe('Runtime database and auth credential isolation', () => {
   it('fails closed when an environment-specific value is missing', () => {
     assert.throws(() => databaseUrlForEnvironment({ VERCEL_ENV: 'preview', DATABASE_URL: 'postgres://prod' }), /SNS_DATABASE_URL is required/)
     assert.throws(() => authSecretForEnvironment({ VERCEL_ENV: 'development', BETTER_AUTH_SECRET: 'prod-secret' }), /SNS_AUTH_SECRET is required/)
-    assert.throws(() => databaseUrlForEnvironment({ VERCEL_ENV: 'production', SNS_DATABASE_URL: 'postgres://dev' }), /DATABASE_URL is required/)
+    assert.throws(() => databaseUrlForEnvironment({ VERCEL_ENV: 'production' }), /DATABASE_URL is required/)
     assert.throws(() => authSecretForEnvironment({ VERCEL_ENV: 'production', SNS_AUTH_SECRET: 'dev-secret' }), /BETTER_AUTH_SECRET is required/)
+    assert.throws(() => resolveTargetDatabase(['--production'], { purpose: 'migrate', env: { VERCEL_ENV: 'production', SNS_DATABASE_URL: 'postgres://app' } }), /DATABASE_URL is not set/)
     assert.throws(() => databaseUrlForEnvironment({ VERCEL_ENV: 'staging', SNS_DATABASE_URL: 'postgres://isolated' }), /Unsupported VERCEL_ENV/)
   })
 })

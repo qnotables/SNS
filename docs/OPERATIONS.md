@@ -14,7 +14,7 @@
 
 | Environment | Database | DB role | Auth secret | Stripe |
 |---|---|---|---|---|
-| Production | Neon `main` | `neondb_owner` via integration `DATABASE_URL` (move to a DML-only role after merge, see M3) | `BETTER_AUTH_SECRET` | **live only**; currently a test key, so donations stay closed |
+| Production | Neon `main` | Runtime/data prefer `SNS_DATABASE_URL` when Option B is configured; migrations use owner `DATABASE_URL` | `BETTER_AUTH_SECRET` | **live only**; currently a test key, so donations stay closed |
 | Preview | Neon `dev` | `sns_preview_app` (DML only) via `SNS_DATABASE_URL` [preview] | `SNS_AUTH_SECRET` [preview] | **test only**; live keys are refused in code |
 | Development | Neon `dev` | `sns_development_app` (DML only) via `SNS_DATABASE_URL` [development] | `SNS_AUTH_SECRET` [development] | **test only** |
 | Dev migrations | Neon `dev` | `sns_dev_migrator` (owns dev tables) via `SNS_MIGRATION_DATABASE_URL` [development] | — | — |
@@ -48,9 +48,10 @@ The Neon free plan keeps no connection or query logs, so read-only access can't 
 7. Reset `neondb_owner` on the **dev** branch as well (Neon Console → `dev` → Roles). It still holds the old production value. Nothing in Vercel uses it.
 
 **Option B (zero downtime, after PR #19 merges; also fixes M3):**
-1. Create a `sns_prod_app` role on `main` with DML-only grants.
-2. Set `SNS_DATABASE_URL` for **Production** to that role, then redeploy. The app prefers `SNS_DATABASE_URL`.
-3. Keep `neondb_owner` for migrations only, and rotate it at will.
+1. Create a `sns_prod_app` role on `main` with least-privilege DML grants for every table the deployed app uses, including `stripe_refunds`, `donations`, `rate_limits`, and the audit/mail tables.
+2. Verify read/insert/update behavior against the migrated schema before switching credentials; the migration runner itself continues to use the separate owner URL.
+3. Set Production `SNS_DATABASE_URL` to `sns_prod_app` and redeploy. The app and data scripts prefer this DML-only URL in Production; migration scripts continue to use `DATABASE_URL` for the owner role. Preview/Development require their own isolated `SNS_DATABASE_URL`.
+4. Keep `neondb_owner` for migrations only and rotate it separately.
 
 **Recovery if production can't connect after a reset:**
 1. Check the integration sync (step 4).
@@ -62,10 +63,14 @@ A reset password can't be changed back to the old value, so recovery always move
 ## Database migrations
 
 ```bash
-pnpm db:migrate                         # dev branch, runs as sns_dev_migrator
-pnpm db:migrate --production --dry-run  # strictly read-only (read-only transaction, creates nothing)
-pnpm db:migrate --production            # apply to production (after approval)
+pnpm db:migrate                         # Development: SNS_MIGRATION_DATABASE_URL, then SNS_DATABASE_URL
+pnpm db:migrate --production --dry-run  # Production-only runner: list pending files, read-only
+pnpm db:migrate --production            # Production-only runner: apply after explicit approval
 ```
+
+**Production runner requirements:** `--production` is required for every production target. For migrations, `scripts/target-database.ts` selects only the owner `DATABASE_URL`; for data scripts it prefers Production `SNS_DATABASE_URL` (the DML-only role from Option B) and falls back to `DATABASE_URL` until that role exists. Preview/Development require `SNS_DATABASE_URL` and never fall back to Production. Because the Neon integration is scoped to Production, the current Preview/Development workspace cannot run a production migration; it should fail with `DATABASE_URL is not set`. Run migrations only in an approved, isolated Production runner where the rotated owner `DATABASE_URL` is injected. Never copy it into an `SNS_*` variable or a Preview/Development env file. The runner prints the target label and hostname, not the connection string; verify the label is `PRODUCTION` before applying.
+
+**Dry-run semantics:** `--dry-run` sets the PostgreSQL session read-only, reads the `schema_migrations` ledger, and lists pending filenames. It does not execute or validate migration SQL, check constraints/data preconditions, or test application-role grants. Review those separately. A real run creates `schema_migrations` if needed, applies pending files in lexical order one transaction at a time, and records each successful filename. If a file fails, that file rolls back while prior files remain committed; inspect the ledger before rerunning.
 
 - All migrations are additive. 0003 backfills `livemode = false` on rows whose Checkout Session ID starts with `cs_test_`. All 12 historical production rows match, and none start with `cs_live_`.
 - 0004 adds cumulative per-charge Stripe refund tracking and `donations.amount_refunded`; it maps recurring refunds even when the refund webhook arrives before its invoice webhook.
@@ -77,14 +82,14 @@ pnpm db:migrate --production            # apply to production (after approval)
 1. Rerun `pnpm test` and `pnpm test:integration`.
 2. Confirm the production credential rotation (Option A) is complete and the current deployment is healthy; reset the dev branch owner password as a separate step.
 3. Create a Neon backup branch `pre-pr19` from `main`.
-4. Run `pnpm db:migrate --production --dry-run` and review the pending migrations through 0004, including the refund ledger. Then apply only after the backup is confirmed.
+4. From the Production-only runner, confirm the dry-run target and pending list; after the backup and approval, apply only pending migrations through 0004. Repeat the dry run and confirm `No pending migrations.`
 5. Confirm the **current** production site still works (public pages, admin sign-in, donate page).
 6. Merge PR #19 and wait for the Vercel deployment, then smoke-test:
    - homepage and crisis bar;
    - `/donate` shows **"Online giving is opening soon"** (production has a test key);
    - admin sign-in goes to `/admin/verify-email`; the emailed link (sent through Resend) confirms the address, and the dashboard opens;
    - the audit log shows `staff.verification.*`.
-7. Run `pnpm donations:reconcile --production --allow-test-mode` as a dry run, then with `--apply`. Rows are classified as test, and live revenue stays $0.00.
+7. After deployment, run `pnpm donations:reconcile --production --allow-test-mode` as a dry run in the protected Production runner and review its summary. It prefers Production `SNS_DATABASE_URL` after Option B, otherwise uses `DATABASE_URL`. Applying reconciliation writes production donation rows and requires separate explicit approval; it classifies the historical rows as test, keeping live revenue at $0.00.
 8. Later: Option B app role, then the live-mode launch.
 
 ## Going live with Stripe
