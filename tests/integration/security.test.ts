@@ -11,13 +11,22 @@ const BASE = process.env.SNS_TEST_BASE_URL ?? 'http://localhost:3000'
 const appUrl = process.env.SNS_DATABASE_URL ?? ''
 const prodUrl = process.env.DATABASE_URL ?? ''
 const RUN = `qa${Date.now().toString(36)}`
-const emails = { finance: `${RUN}-finance@example.com`, second: `${RUN}-second@example.com`, expired: `${RUN}-expired@example.com`, outsider: `${RUN}-outsider@example.com` }
+const emails = { finance: `${RUN}-finance@example.com`, second: `${RUN}-second@example.com`, expired: `${RUN}-expired@example.com`, outsider: `${RUN}-outsider@example.com`, editor: `${RUN}-editor@example.com` }
 const password = `Qa-${RUN}-passphrase-long`
 const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase()
 let db: pg.Client
 let createdAdmin = false
+const testIpPrefix = `198.51.${Math.floor(Math.random() * 255)}`
+let testIpCounter = 1
 
-const json = (body: unknown, cookie?: string) => ({ method: 'POST', headers: { 'content-type': 'application/json', origin: BASE, ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) })
+const json = (body: unknown, cookie?: string, extraHeaders: Record<string, string> = {}) => {
+  const testIp = `${testIpPrefix}.${testIpCounter++}`
+  return {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: BASE, 'x-real-ip': testIp, 'x-forwarded-for': testIp, ...(cookie ? { cookie } : {}), ...extraHeaders },
+    body: JSON.stringify(body),
+  }
+}
 const cookiesFrom = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(';')[0]).join('; ')
 const get = (path: string, cookie?: string) => fetch(`${BASE}${path}`, { redirect: 'manual', headers: cookie ? { cookie } : {} })
 
@@ -165,7 +174,7 @@ describe('Staff invitations', () => {
   it('blocks using a valid token for a different address, without burning it', async () => {
     cli(emails.second, 'case_manager')
     for (const email of [emails.outsider, emails.second]) {
-      const response = await fetch(`${BASE}/api/auth/sign-up/email`, { ...json({ email, password, name: 'Attacker' }), headers: { 'content-type': 'application/json', origin: BASE, 'x-sns-invite-token': financeToken } })
+      const response = await fetch(`${BASE}/api/auth/sign-up/email`, json({ email, password, name: 'Attacker' }, undefined, { 'x-sns-invite-token': financeToken }))
       assert.equal(response.status, 403)
     }
     const page = await (await get(`/staff/accept?token=${financeToken}`)).text()
@@ -210,6 +219,7 @@ describe('Email verification and administrator access', () => {
     assert.match(overview.headers.get('location') ?? '', /\/admin\/verify-email$/)
     assert.match((await get('/admin/donations', cookie)).headers.get('location') ?? '', /\/admin\/verify-email$/)
     assert.equal((await get('/api/admin/inquiries.csv', cookie)).status, 403)
+  assert.match((await get('/admin/news', cookie)).headers.get('location') ?? '', /\/admin\/verify-email$/)
   })
 
   it('verifies ownership with a single-use, expiring token', async () => {
@@ -219,6 +229,7 @@ describe('Email verification and administrator access', () => {
     assert.equal((await fetch(`${BASE}/api/staff/verification/confirm`, json({ token }))).status, 200)
     assert.equal((await fetch(`${BASE}/api/staff/verification/confirm`, json({ token }))).status, 400, 'reused token must fail')
     assert.equal((await get('/admin/donations', cookie)).status, 200)
+    assert.match((await get('/admin/news', cookie)).headers.get('location') ?? '', /\/admin$/)
   })
 
   it('rejects an expired verification token', async () => {
@@ -228,6 +239,15 @@ describe('Email verification and administrator access', () => {
     await db.query(`update staff_tokens set expires_at = now() - interval '1 minute' where email = $1 and purpose = 'verify_email'`, [emails.finance])
     assert.equal((await fetch(`${BASE}/api/staff/verification/confirm`, json({ token }))).status, 400)
     await db.query(`update "user" set "emailVerified" = true where lower(email) = $1`, [emails.finance])
+  })
+
+  it('allows the editor role to manage News but not private inquiries', async () => {
+    cli(emails.editor, 'editor')
+    const token = await latestToken(emails.editor, 'staff-invite')
+    assert.equal((await fetch(`${BASE}/api/staff/accept-invite`, json({ token, name: 'QA Editor', password }))).status, 200)
+    const editorCookie = await signIn(emails.editor)
+    assert.equal((await get('/admin/news', editorCookie)).status, 200)
+    assert.match((await get('/admin/inquiries', editorCookie)).headers.get('location') ?? '', /\/admin$/)
   })
 
   it('reports only live paid gifts as revenue on the finance dashboard', async () => {
@@ -249,8 +269,9 @@ describe('Email verification and administrator access', () => {
     cli(adminEmail!, 'owner')
     const token = await latestToken(adminEmail!, 'staff-invite')
     assert.equal((await fetch(`${BASE}/api/staff/accept-invite`, json({ token, name: 'QA Owner', password }))).status, 200)
-    const ownerCookie = await signIn(adminEmail!)
-    assert.equal((await get('/admin/audit', ownerCookie)).status, 200)
+  const ownerCookie = await signIn(adminEmail!)
+  assert.equal((await get('/admin/audit', ownerCookie)).status, 200)
+  assert.equal((await get('/admin/news', ownerCookie)).status, 200, 'owner can manage News & Updates')
 
     // Simulate the existing production administrator, whose email has never been verified.
     await db.query(`update "user" set "emailVerified" = false where lower(email) = $1`, [adminEmail])

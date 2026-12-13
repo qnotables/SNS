@@ -8,6 +8,7 @@ export const adminSections: { href: string; label: string; permission: Permissio
   { href: '/admin/email/inbox', label: 'Email inbox', permission: 'email:read', description: 'Messages received on the organization domain.' },
   { href: '/admin/email/compose', label: 'Compose', permission: 'email:send', description: 'Send a one-off message from the organization domain.' },
   { href: '/admin/audit', label: 'Audit log', permission: 'audit:read', description: 'Who viewed, exported, replied to, or archived records.' },
+  { href: '/admin/news', label: 'News editor', permission: 'news:manage', description: 'Write, review, and publish verified updates to the public News & Updates page.' },
 ]
 
 export function AdminNav({ staff, current }: { staff: Staff; current: string }) {

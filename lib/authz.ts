@@ -15,6 +15,7 @@ const permissionRoles = {
   'email:read': ['owner', 'case_manager'],
   'email:send': ['owner', 'case_manager'],
   'audit:read': ['owner'],
+  'news:manage': ['owner', 'editor'],
 } as const satisfies Record<string, readonly StaffRole[]>
 
 export type Permission = keyof typeof permissionRoles

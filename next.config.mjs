@@ -18,6 +18,11 @@ const contentSecurityPolicy = [
 const isProductionDeployment = process.env.VERCEL_ENV === 'production'
 
 const nextConfig = {
+  outputFileTracingIncludes: {
+    '/news/**': ['./.v0-cms/news/**/*.md'],
+    '/admin/news': ['./.v0-cms/news/**/*.md'],
+    '/sitemap.xml': ['./.v0-cms/news/**/*.md'],
+  },
   async headers() {
     return [
       {
