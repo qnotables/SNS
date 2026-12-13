@@ -7,7 +7,7 @@
 
 | Decision | Status | Blocking items |
 |---|---|---|
-| Merge PR #19 | **NO-GO** until ready-for-review, backup, and production migrations are complete | Password reset and production redeploy completed 2026-12-13. PR #19 remains Draft; production migrations 0001–0004 still need an approved dry run and application. |
+| Merge PR #19 | **NO-GO** until outstanding code-review findings are addressed, the PR is ready, the backup is confirmed, and production migrations are applied | Password reset and production redeploy completed 2026-12-13. PR #19 remains Draft; migrations 0001–0004 still need an approved dry run and application. |
 | Accept live donations | **NO-GO** | Live keys split per environment, live webhook registered, `STRIPE_WEBHOOK_SECRET_LIVE` set, `DONATIONS_ENABLED=true`, and a successful $1 live gift plus refund. |
 
 ## Environments and credentials
@@ -201,6 +201,7 @@ The integration suite covers:
 - **App role privileges:** production still connects as the owner role (fixed by Option B after merge).
 - **Credentials outside Vercel:** reset the `neondb_owner` password on the dev branch; it still holds the pre-rotation value.
 - **Production schema:** migrations 0001–0004 remain pending; take the pre-migration backup and apply them after approval.
+- **Code-review blockers before marking PR ready:** `lib/db/index.ts` can fall back to the integration database URL if the isolated URL is missing; the preview CMS service does not enforce the app's editor role; repeated admin email sends lack an aggregate rate limit.
 - **Older preview deployments:** the integration no longer targets Preview or Development; `SNS_DATABASE_URL` remains set for the isolated dev branch.
 - **Email domain:** DMARC is `p=none`. Add an `rua` reporting address, then move to `quarantine`.
 - **Staff MFA:** none yet. Better Auth `twoFactor` is recommended for owners and case managers.
