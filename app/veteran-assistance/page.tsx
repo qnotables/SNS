@@ -3,11 +3,9 @@ import { CheckCircle2, Info } from 'lucide-react'
 import { Container, Eyebrow } from '@/components/site-sections'
 import { CrisisBlock } from '@/components/crisis-block'
 import { AssistanceForm } from '@/components/site-forms'
+import { pageMetadata } from '@/lib/seo'
 
-export const metadata: Metadata = {
-  title: 'Get Help',
-  description: 'Reach Shepherds Not Sheep for veteran support. In a crisis, call 988 and press 1. For non-urgent help, send us a message and we will respond within 2 business days.',
-}
+export const metadata: Metadata = pageMetadata('Get Help', 'Reach Shepherds Not Sheep for veteran support. In a crisis, call 988 and press 1. For non-urgent help, send us a message and we will respond within 2 business days.', '/veteran-assistance')
 
 const canHelpWith = [
   'Pointing you toward VA benefits and community resources',

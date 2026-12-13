@@ -1,7 +1,8 @@
 import type { Metadata } from 'next'
+import { pageMetadata } from '@/lib/seo'
 import { ButtonLink, Callout, Container, PageHero, PhotoBand, SectionHeading } from '@/components/site-sections'
 
-export const metadata: Metadata = { title: 'Our Story' }
+export const metadata: Metadata = pageMetadata('Our Story', 'Why a U.S. Army veteran founded Shepherds Not Sheep, and how the organization is being built carefully and transparently.', '/our-story')
 
 export default function StoryPage() {
   return <>

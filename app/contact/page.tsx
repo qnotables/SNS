@@ -3,11 +3,9 @@ import { Mail, Clock } from 'lucide-react'
 import { Container, Eyebrow } from '@/components/site-sections'
 import { CrisisBlock } from '@/components/crisis-block'
 import { ContactForm } from '@/components/site-forms'
+import { pageMetadata } from '@/lib/seo'
 
-export const metadata: Metadata = {
-  title: 'Contact',
-  description: 'Get in touch with Shepherds Not Sheep. Send us a message and we will respond within 2 business days. In a crisis, call 988 and press 1.',
-}
+export const metadata: Metadata = pageMetadata('Contact', 'Get in touch with Shepherds Not Sheep. Send us a message and we will respond within 2 business days. In a crisis, call 988 and press 1.', '/contact')
 
 export default function ContactPage() {
   const contactEmail = 'contact@shepherdsnotsheep.org'

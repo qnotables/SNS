@@ -78,6 +78,31 @@ a, button, input, select, textarea, summary { -webkit-tap-highlight-color: trans
   .text-charcoal\/35, .text-charcoal\/40, .text-charcoal\/50, .text-charcoal\/55, .text-charcoal\/60 { color: #565d52; }
 }
 
+.v0-cms-content {
+  max-width: 72ch;
+  margin-top: 2.5rem;
+  color: var(--muted-foreground);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.v0-cms-content > * + * { margin-top: 1.25rem; }
+.v0-cms-content h2, .v0-cms-content h3 { color: var(--foreground); font-family: var(--font-display); line-height: 1.2; }
+.v0-cms-content h2 { margin-top: 2.5rem; font-size: clamp(1.75rem, 4vw, 2.25rem); }
+.v0-cms-content h3 { margin-top: 2rem; font-size: 1.5rem; }
+.v0-cms-content a { color: var(--primary); text-decoration: underline; text-underline-offset: 0.2em; }
+.v0-cms-content ul, .v0-cms-content ol { padding-inline-start: 1.5rem; }
+.v0-cms-content ul { list-style: disc; }
+.v0-cms-content ol { list-style: decimal; }
+.v0-cms-content li + li { margin-top: 0.5rem; }
+.v0-cms-content blockquote { border-inline-start: 3px solid var(--primary); padding: 1rem 1.25rem; background: var(--secondary); color: var(--secondary-foreground); }
+.v0-cms-content img { max-width: 100%; height: auto; }
+.v0-cms-content pre { overflow-x: auto; padding: 1rem; background: var(--secondary); color: var(--secondary-foreground); font-family: var(--font-mono); font-size: 0.875rem; }
+.v0-cms-content code { font-family: var(--font-mono); font-size: 0.9em; }
+.v0-cms-content table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.v0-cms-content th, .v0-cms-content td { border: 1px solid var(--border); padding: 0.6rem 0.8rem; text-align: left; }
+.v0-cms-content th { background: var(--secondary); color: var(--secondary-foreground); }
+
+
 @layer utilities {
   .eyebrow { @apply text-[10px] font-bold uppercase tracking-[0.2em]; }
   .field-label { @apply flex flex-col gap-2 text-xs font-bold uppercase tracking-[0.13em] text-navy; }

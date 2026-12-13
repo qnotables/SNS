@@ -2,11 +2,9 @@ import type { Metadata } from 'next'
 import { Plus } from 'lucide-react'
 import { Container, Eyebrow, SectionHeading } from '@/components/site-sections'
 import { InvolveForm } from '@/components/site-forms'
+import { pageMetadata } from '@/lib/seo'
 
-export const metadata: Metadata = {
-  title: 'Get Involved',
-  description: 'Volunteer, mentor, hire, donate gear, sponsor, or refer a veteran. Tell us how you would like to help build Shepherds Not Sheep.',
-}
+export const metadata: Metadata = pageMetadata('Get Involved', 'Volunteer, mentor, hire, donate gear, sponsor, or refer a veteran. Tell us how you would like to help build Shepherds Not Sheep.', '/get-involved')
 
 const roles = [
   { title: 'Volunteer', body: 'Give time to community projects, events, and day-to-day tasks as programs come online. We will match your availability to real needs.' },
