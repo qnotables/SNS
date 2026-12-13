@@ -1,6 +1,9 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowUpRight, FileText, Newspaper } from 'lucide-react'
+import { ArrowUpRight, Info } from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { CmsEditorLink } from '@/components/admin/cms-editor-link'
 import { AdminNav } from '@/components/admin/admin-nav'
 import { Container, PageHero } from '@/components/site-sections'
 import { recordAudit } from '@/lib/audit'
@@ -22,15 +25,24 @@ export default async function AdminNewsPage() {
     <section className="bg-secondary py-12 sm:py-16">
       <Container>
         <AdminNav staff={staff} current="/admin/news" />
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="flex items-center gap-4 border border-border bg-card p-5"><span className="flex size-11 items-center justify-center bg-primary/10 text-primary"><FileText aria-hidden="true" className="size-5" /></span><div><p className="text-sm text-muted-foreground">Drafts</p><p className="text-2xl font-semibold text-foreground">{drafts.length}</p></div></div>
-          <div className="flex items-center gap-4 border border-border bg-card p-5"><span className="flex size-11 items-center justify-center bg-primary/10 text-primary"><Newspaper aria-hidden="true" className="size-5" /></span><div><p className="text-sm text-muted-foreground">Published</p><p className="text-2xl font-semibold text-foreground">{published.length}</p></div></div>
-        </div>
-        <aside className="mt-6 border-l-4 border-primary bg-card p-5 sm:p-6">
-          <h2 className="text-lg font-semibold text-foreground">Open the CMS Editor tab to write</h2>
-          <p className="mt-2 max-w-3xl leading-7 text-muted-foreground">The dedicated editor supports rich Markdown, cover image uploads, categories, tags, featured stories, drafts, and publish status. Save an entry as <strong className="font-semibold text-foreground">Published</strong> to add it to News & Updates. Content is stored as Markdown files and reviewed through the normal Git workflow.</p>
-          <p className="mt-3 text-sm text-muted-foreground">Before publishing, confirm dates, image descriptions, links, and every factual claim. Do not include private veteran, donor, or staff information.</p>
-        </aside>
+        <section aria-labelledby="publishing-workspace-title" className="mb-6 flex flex-col gap-5 border border-border bg-card p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+          <div className="flex flex-col gap-3">
+            <div>
+              <p className="eyebrow text-primary">Publishing workspace</p>
+              <h2 id="publishing-workspace-title" className="mt-2 font-display text-2xl text-foreground">News & Updates</h2>
+            </div>
+            <div className="flex flex-wrap gap-2" aria-label="Post totals">
+              <Badge variant="outline">{drafts.length} {drafts.length === 1 ? 'draft' : 'drafts'}</Badge>
+              <Badge variant="secondary">{published.length} published</Badge>
+            </div>
+          </div>
+          <CmsEditorLink />
+        </section>
+        <Alert role="note" className="mb-8 border-border bg-secondary">
+          <Info aria-hidden="true" />
+          <AlertTitle>Keep updates verified and public-safe</AlertTitle>
+          <AlertDescription>Check dates, image descriptions, links, and factual claims before publishing. Do not include private veteran, donor, or staff information.</AlertDescription>
+        </Alert>
         <div className="mt-8 flex flex-wrap items-center justify-between gap-4">
           <h2 className="font-display text-2xl text-foreground">All entries</h2>
           <Link href="/news" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-primary underline-offset-4 hover:underline">View public News & Updates <ArrowUpRight aria-hidden="true" className="size-4" /></Link>
