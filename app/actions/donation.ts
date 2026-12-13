@@ -75,6 +75,7 @@ export async function createDonationCheckout(input: FormData): Promise<CheckoutR
     program: donation.program,
     status: 'pending',
     livemode: availability.mode === 'live',
+    amountRefunded: 0,
   })
 
   const origin = await checkoutOrigin(requestHeaders)

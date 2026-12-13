@@ -7,7 +7,7 @@
 
 | Decision | Status | Blocking items |
 |---|---|---|
-| Merge PR #19 | **NO-GO** until the rotation is done → then **GO** | Rotate the production database password (below). The out-of-order webhook fix is applied and tested. |
+| Merge PR #19 | **NO-GO** until ready-for-review, backup, and production migrations are complete | Password reset and production redeploy completed 2026-12-13. PR #19 remains Draft; production migrations 0001–0004 still need an approved dry run and application. |
 | Accept live donations | **NO-GO** | Live keys split per environment, live webhook registered, `STRIPE_WEBHOOK_SECRET_LIVE` set, `DONATIONS_ENABLED=true`, and a successful $1 live gift plus refund. |
 
 ## Environments and credentials
@@ -24,18 +24,18 @@ Verified on 2026-12-09:
 - Each non-production role is **rejected by the production host**.
 - The two app roles cannot run DDL.
 
-## Credential rotation (production database). Requires approval.
+## Credential rotation (production database). Main branch completed 2026-12-13.
 
 **Why:** the dev branch inherited the production `neondb_owner` password, and that value appeared in an AI chat transcript on 2026-12-09. Here is what the investigation found:
 - **Database objects:** no unexpected roles, functions, triggers, or schemas.
 - **Records:** no record was created or updated after the exposure.
 - **Neon control plane:** only compute start and suspend events, plus the `dev` branch creation.
 
-The Neon free plan keeps no connection or query logs, so read-only access can't be ruled out. **Rotate.**
+The Neon free plan keeps no connection or query logs, so read-only access can't be ruled out. The production `main` role password was reset on 2026-12-13, the Vercel Neon integration was limited to Production, and the current production deployment was redeployed successfully. The separate `dev` branch owner password reset remains pending.
 
 **Affected:**
 - **Production variables:** the Vercel Neon integration variables `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `POSTGRES_URL`, `POSTGRES_URL_NON_POOLING`, `POSTGRES_URL_NO_SSL`, `POSTGRES_PRISMA_URL`, `PGPASSWORD`, `POSTGRES_PASSWORD`. `PGUSER` and the host variables don't change.
-- **Consumers:** the production deployment, any **older preview deployments** (they still receive the integration variables), local `.env.development.local` copies, and the operator scripts run with `--production`.
+- **Consumers:** the production deployment and operator scripts run with `--production`. Preview and Development now use the isolated `SNS_DATABASE_URL`; older preview deployments that retained the old password can no longer authenticate.
 - **Not affected:** `BETTER_AUTH_SECRET`, the Stripe keys, and the Resend keys. None of them were ever displayed.
 
 **Sequence (Option A: fastest; expect up to ~2 minutes of failed new connections):**
@@ -67,16 +67,17 @@ pnpm db:migrate --production --dry-run  # strictly read-only (read-only transact
 pnpm db:migrate --production            # apply to production (after approval)
 ```
 
-- All migrations are additive. 0003 backfills `livemode = false` on rows whose Checkout Session ID starts with `cs_test_`. All 12 production rows match, and none start with `cs_live_`.
+- All migrations are additive. 0003 backfills `livemode = false` on rows whose Checkout Session ID starts with `cs_test_`. All 12 historical production rows match, and none start with `cs_live_`.
+- 0004 adds cumulative per-charge Stripe refund tracking and `donations.amount_refunded`; it maps recurring refunds even when the refund webhook arrives before its invoice webhook.
 - The previous release's SQL keeps working against the migrated schema (covered by an automated test).
 - Incident note: before 2026-12-09, `--dry-run` created an empty `schema_migrations` table in production. It's harmless and unchanged, and the runner is now fixed.
 
 ## Deployment sequence (after GO)
 
 1. Rerun `pnpm test` and `pnpm test:integration`.
-2. Complete the credential rotation (Option A) and confirm production is healthy.
+2. Confirm the production credential rotation (Option A) is complete and the current deployment is healthy; reset the dev branch owner password as a separate step.
 3. Create a Neon backup branch `pre-pr19` from `main`.
-4. Run `pnpm db:migrate --production --dry-run` and confirm it lists 0001 (a no-op), 0002, and 0003. Then apply.
+4. Run `pnpm db:migrate --production --dry-run` and review the pending migrations through 0004, including the refund ledger. Then apply only after the backup is confirmed.
 5. Confirm the **current** production site still works (public pages, admin sign-in, donate page).
 6. Merge PR #19 and wait for the Vercel deployment, then smoke-test:
    - homepage and crisis bar;
@@ -99,11 +100,11 @@ pnpm db:migrate --production            # apply to production (after approval)
    - `charge.refunded`
 
    Set its signing secret as `STRIPE_WEBHOOK_SECRET_LIVE` (Production only). Preview uses `STRIPE_WEBHOOK_SECRET_TEST`, falling back to the legacy `STRIPE_WEBHOOK_SECRET`.
-3. **Activate.** Set `DONATIONS_ENABLED=true` for Production, redeploy, and make a $1 live gift. Confirm it shows as **Live / paid** on `/admin/donations`, then refund it and confirm it changes to `refunded`.
+3. **Activate.** Set `DONATIONS_ENABLED=true` for Production, redeploy, and make a $1 live gift. Confirm it shows as **Live / paid** on `/admin/donations`, then issue partial and full refunds and confirm the refund amount and net total update correctly.
 
 Guarantees enforced in code:
 - **Webhook mode check:** events whose `livemode` doesn't match the environment are rejected with a 400 and never recorded.
-- **Revenue definition:** revenue = `status = 'paid' AND livemode = true`. Test and unclassified rows are excluded from totals and receipts and labeled on the dashboard.
+- **Revenue definition:** only live-mode gifts count; refunded gifts are excluded, and partial refunds reduce the live total by `amount_refunded`. Test and unclassified rows are excluded from totals and receipts and labeled on the dashboard.
 - **Reconciliation:** the script refuses a production run with a test key unless `--allow-test-mode` is passed, then classifies those rows as test. It skips any row whose recorded mode conflicts with Stripe.
 
 ## Staff access
@@ -123,12 +124,12 @@ pnpm staff:grant person@example.org --mark-verified --confirm --production   # b
 
 Use break-glass only if Resend can't deliver **and** you have confirmed the person's identity out of band. Outside production, all staff email goes to the `mail_outbox` table and never reaches a real inbox.
 
-| Role | Inquiries | Notes | Archive / export | Donations | Email | Audit log |
-|---|---|---|---|---|---|---|
-| owner | yes | yes | yes | yes | yes | yes |
-| case_manager | yes | yes | no | no | yes | no |
-| finance | no | no | no | yes | no | no |
-| editor | no | no | no | no | no | no |
+| Role | Inquiries | Notes | Archive / export | Donations | Email | News | Audit log |
+|---|---|---|---|---|---|---|---|
+| owner | yes | yes | yes | yes | yes | yes | yes |
+| case_manager | yes | yes | no | no | yes | no | no |
+| finance | no | no | no | yes | no | no | no |
+| editor | no | no | no | no | no | yes | no |
 
 ## Abuse protection
 
@@ -166,13 +167,13 @@ BotID is invisible and has no CAPTCHA, so it doesn't affect screen-reader or key
 ## Tests
 
 ```bash
-pnpm test               # unit tests: test/live policy, revenue math, tokens, rate-limit failure modes
-pnpm test:integration   # needs `pnpm dev`; refuses to run against the production host
+pnpm test               # unit tests: test/live policy, refund math, tokens, rate-limit failure modes
+pnpm test:integration   # needs `pnpm dev`; refuses to run against the production host when its URL is available
 ```
 
 The integration suite covers:
 - production isolation, and backward compatibility with the previous release's SQL;
-- webhook mode mismatch, mode conflict, duplicate events, out-of-order events, and forged signatures;
+- webhook mode mismatch, mode conflict, duplicate events, out-of-order checkout/invoice events, recurring invoice payment-intent linkage, early and partial/full refunds, and forged signatures;
 - invitation abuse: no token, a token used for another address, reuse, expiry, and reissue;
 - verification: unverified redirect, single-use, and expiry;
 - live-only revenue on the dashboard;
@@ -196,10 +197,11 @@ The integration suite covers:
 
 ## Remaining items
 
-- **Production DB password rotation:** pending your approval.
+- **Production DB password rotation:** completed for `main` on 2026-12-13; the integration now targets Production only and the current production deployment was redeployed.
 - **App role privileges:** production still connects as the owner role (fixed by Option B after merge).
-- **Credentials outside Vercel:** the dev branch owner password still equals the old production value (rotation step 7).
-- **Older preview deployments:** they can still reach production until the integration is limited to Production (rotation step 1).
+- **Credentials outside Vercel:** reset the `neondb_owner` password on the dev branch; it still holds the pre-rotation value.
+- **Production schema:** migrations 0001–0004 remain pending; take the pre-migration backup and apply them after approval.
+- **Older preview deployments:** the integration no longer targets Preview or Development; `SNS_DATABASE_URL` remains set for the isolated dev branch.
 - **Email domain:** DMARC is `p=none`. Add an `rua` reporting address, then move to `quarantine`.
 - **Staff MFA:** none yet. Better Auth `twoFactor` is recommended for owners and case managers.
 - **Firewall:** no Vercel Firewall custom rules yet. The CSP is report-only.

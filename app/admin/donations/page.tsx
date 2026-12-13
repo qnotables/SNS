@@ -37,7 +37,7 @@ export default async function AdminDonationsPage({ searchParams }: { searchParam
   const where = filter === 'live' ? eq(donations.livemode, true) : filter === 'test' ? eq(donations.livemode, false) : filter === 'unclassified' ? isNull(donations.livemode) : undefined
   const rows = await db.select().from(donations).where(where).orderBy(desc(donations.createdAt)).limit(250)
   // Totals always come from live paid gifts, whichever filter is showing.
-  const summary = summarizeRevenue(await db.select({ status: donations.status, livemode: donations.livemode, amount: donations.amount, amountReceived: donations.amountReceived }).from(donations))
+  const summary = summarizeRevenue(await db.select({ status: donations.status, livemode: donations.livemode, amount: donations.amount, amountReceived: donations.amountReceived, amountRefunded: donations.amountRefunded }).from(donations))
   await recordAudit(staff, { action: 'donation.list.view', targetType: 'donation', metadata: { rows: rows.length, filter } })
 
   return <>
@@ -47,7 +47,7 @@ export default async function AdminDonationsPage({ searchParams }: { searchParam
         <AdminNav staff={staff} current="/admin/donations" />
         <div className="grid gap-4 sm:grid-cols-3">
           <div className="border border-navy/15 bg-cream p-5"><p className="eyebrow text-olive">Confirmed live revenue</p><p className="mt-3 text-3xl font-semibold text-navy">{formatCents(summary.totalCents)}</p></div>
-          <div className="border border-navy/15 bg-cream p-5"><p className="eyebrow text-olive">Live paid gifts</p><p className="mt-3 text-3xl font-semibold text-navy">{summary.paidCount}</p></div>
+          <div className="border border-navy/15 bg-cream p-5"><p className="eyebrow text-olive">Live gifts counted</p><p className="mt-3 text-3xl font-semibold text-navy">{summary.paidCount + summary.partiallyRefundedCount}</p><p className="mt-1 text-xs text-charcoal/70">{summary.partiallyRefundedCount} partially refunded</p></div>
           <div className="border border-navy/15 bg-cream p-5"><p className="eyebrow text-olive">Excluded from totals</p><p className="mt-3 text-3xl font-semibold text-navy">{summary.excludedTestCount + summary.unclassifiedCount}</p><p className="mt-1 text-xs text-charcoal/70">{summary.excludedTestCount} test · {summary.unclassifiedCount} unclassified</p></div>
         </div>
         <nav aria-label="Filter donation records" className="mt-10 flex flex-wrap gap-2">
@@ -65,7 +65,7 @@ export default async function AdminDonationsPage({ searchParams }: { searchParam
                 <td className="px-4 py-4 text-charcoal/70">{row.program || '—'}</td>
                 <td className="px-4 py-4 capitalize text-charcoal/70">{row.donationType}{row.parentDonationId ? ' (renewal)' : ''}</td>
                 <td className="px-4 py-4 font-semibold text-navy">{formatCents(row.amount)}</td>
-                <td className="px-4 py-4 capitalize text-charcoal/70">{row.status.replace('_', ' ')}{row.statusReason ? <span className="block text-xs normal-case text-charcoal/70">{row.statusReason.replaceAll('_', ' ')}</span> : null}</td>
+                <td className="px-4 py-4 capitalize text-charcoal/70">{row.status.replace('_', ' ')}{row.statusReason ? <span className="block text-xs normal-case text-charcoal/70">{row.statusReason.replaceAll('_', ' ')}</span> : null}{row.amountRefunded && row.amountRefunded > 0 ? <span className="block text-xs normal-case text-charcoal/70">Refunded: {formatCents(row.amountRefunded)}</span> : null}</td>
               </tr>) : <tr><td colSpan={7} className="px-4 py-12 text-center text-charcoal/70">No records in this view.</td></tr>}
             </tbody>
           </table>

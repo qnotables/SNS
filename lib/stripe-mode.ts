@@ -48,17 +48,23 @@ export function donationAvailability(env: Env = process.env): DonationAvailabili
   return { enabled: true, mode: keyMode }
 }
 
-/** The only definition of charitable revenue: a paid gift processed in live mode. */
-export function countsAsRevenue(row: { status: string; livemode: boolean | null }): boolean {
-  return row.status === 'paid' && row.livemode === true
+/** Counts only live-mode gifts with paid funds remaining after refunds. */
+export type RevenueRow = { status: string; livemode: boolean | null; amount: number; amountReceived?: number | null; amountRefunded?: number | null }
+
+export function countsAsRevenue(row: RevenueRow): boolean {
+  if (row.livemode !== true || (row.status !== 'paid' && row.status !== 'partially_refunded')) return false
+  const gross = row.amountReceived ?? row.amount
+  if (row.status === 'partially_refunded' && row.amountRefunded === null) return false
+  return gross - (row.amountRefunded ?? 0) > 0
 }
 
-export function summarizeRevenue(rows: { status: string; livemode: boolean | null; amount: number; amountReceived?: number | null }[]) {
+export function summarizeRevenue(rows: RevenueRow[]) {
   const revenue = rows.filter(countsAsRevenue)
   return {
-    totalCents: revenue.reduce((sum, row) => sum + (row.amountReceived ?? row.amount), 0),
-    paidCount: revenue.length,
+    totalCents: revenue.reduce((sum, row) => sum + Math.max((row.amountReceived ?? row.amount) - (row.amountRefunded ?? 0), 0), 0),
+    paidCount: revenue.filter((row) => row.status === 'paid').length,
+    partiallyRefundedCount: revenue.filter((row) => row.status === 'partially_refunded').length,
     excludedTestCount: rows.filter((row) => row.livemode === false).length,
-    unclassifiedCount: rows.filter((row) => row.livemode === null).length,
+    unclassifiedCount: rows.filter((row) => row.livemode === null || (row.status === 'partially_refunded' && row.amountRefunded === null)).length,
   }
 }

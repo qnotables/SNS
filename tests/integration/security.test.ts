@@ -1,5 +1,6 @@
 // Integration tests against a running dev server and the isolated Neon dev branch.
-// Run with: pnpm test:integration   (requires `pnpm dev` and .env.development.local)
+// Run with: pnpm test:integration   (requires `pnpm dev` and SNS_DATABASE_URL;
+// DATABASE_URL is optional and enables the production-host rejection check.)
 // No secret, token, or connection string is ever printed.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -50,8 +51,8 @@ async function signIn(email: string) {
 }
 
 before(async () => {
-  assert.ok(appUrl && prodUrl, 'SNS_DATABASE_URL and DATABASE_URL must be set')
-  assert.notEqual(new URL(appUrl).hostname, new URL(prodUrl).hostname, 'refusing to run integration tests against the production host')
+  assert.ok(appUrl, 'SNS_DATABASE_URL must be set')
+  if (prodUrl) assert.notEqual(new URL(appUrl).hostname, new URL(prodUrl).hostname, 'refusing to run integration tests against the production host')
   db = new pg.Client({ connectionString: appUrl })
   await db.connect()
 })
@@ -66,6 +67,7 @@ after(async () => {
   await db.query(`delete from mail_outbox where to_email = any($1)`, [all])
   await db.query(`delete from donations where donor_email like $1`, [`${RUN}%`])
   await db.query(`delete from stripe_events where id like $1`, [`evt_${RUN}%`])
+  await db.query(`delete from stripe_refunds where charge_id like $1`, [`ch_${RUN}%`])
   await db.end()
 })
 
@@ -76,7 +78,7 @@ describe('Production database isolation', () => {
     await assert.rejects(db.query('create table _qa_privilege_probe (x int)'), /permission denied/)
   })
 
-  it('cannot authenticate to the production host with non-production credentials', async () => {
+  it('cannot authenticate to the production host with non-production credentials', { skip: !prodUrl }, async () => {
     const swapped = new URL(appUrl)
     swapped.hostname = new URL(prodUrl).hostname
     const client = new pg.Client({ connectionString: swapped.toString(), connectionTimeoutMillis: 8000 })
@@ -113,9 +115,26 @@ describe('Stripe webhook test/live isolation', () => {
     return { status: response.status, id: eventId }
   }
   const session = (donationId: string, extra: object = {}) => ({ id: `cs_test_${RUN}${donationId.slice(-4)}`, object: 'checkout.session', status: 'complete', payment_status: 'paid', amount_total: 5000, currency: 'usd', livemode: false, metadata: { donationId }, payment_intent: `pi_${RUN}`, customer: null, subscription: null, ...extra })
+  const invoice = (donationId: string, subscriptionId: string, invoiceId: string, paymentIntentId: string, extra: object = {}) => ({
+    id: invoiceId,
+    object: 'invoice',
+    status: 'paid',
+    billing_reason: 'subscription_cycle',
+    amount_due: 5000,
+    amount_paid: 5000,
+    currency: 'usd',
+    livemode: false,
+    parent: { type: 'subscription_details', subscription_details: { subscription: subscriptionId, metadata: { donationId } } },
+    payments: { object: 'list', data: [{ id: `inpay_${invoiceId}`, object: 'invoice_payment', amount_paid: 5000, amount_requested: 5000, currency: 'usd', invoice: invoiceId, is_default: true, livemode: false, payment: { type: 'payment_intent', payment_intent: paymentIntentId }, status: 'paid', status_transitions: { canceled_at: null, paid_at: Math.floor(Date.now() / 1000) } }], has_more: false, url: '/v1/invoice_payments' },
+    ...extra,
+  })
+  const charge = (chargeId: string, paymentIntentId: string, amountRefunded: number, refunded: boolean) => ({ id: chargeId, object: 'charge', livemode: false, payment_intent: paymentIntentId, amount: 5000, amount_captured: 5000, amount_refunded: amountRefunded, refunded, metadata: {} })
   const insert = async (id: string, livemode: boolean | null) =>
-    db.query(`insert into donations (id, donor_name, donor_email, amount, currency, donation_type, status, livemode) values ($1, 'QA', $2, 5000, 'usd', 'one-time', 'pending', $3)`, [id, `${RUN}-wh@example.com`, livemode])
+    db.query(`insert into donations (id, donor_name, donor_email, amount, currency, donation_type, status, livemode, amount_refunded) values ($1, 'QA', $2, 5000, 'usd', 'one-time', 'pending', $3, 0)`, [id, `${RUN}-wh@example.com`, livemode])
+  const insertSubscription = async (id: string, subscriptionId: string, status = 'pending') =>
+    db.query(`insert into donations (id, stripe_subscription_id, donor_name, donor_email, amount, amount_received, currency, donation_type, status, livemode, amount_refunded) values ($1, $2, 'QA', $3, 5000, 5000, 'usd', 'monthly', $4, false, 0)`, [id, subscriptionId, `${RUN}-monthly@example.com`, status])
   const row = async (id: string) => (await db.query(`select status, livemode from donations where id = $1`, [id])).rows[0]
+  const invoiceRow = async (invoiceId: string) => (await db.query(`select id, status, livemode, amount_received as "amountReceived", amount_refunded as "amountRefunded", stripe_payment_intent_id as "stripePaymentIntentId" from donations where stripe_invoice_id = $1`, [invoiceId])).rows[0]
 
   it('rejects a live-mode event in a test-mode environment without recording it', async () => {
     await insert(`${RUN}-wh-live`, false)
@@ -153,6 +172,56 @@ describe('Stripe webhook test/live isolation', () => {
     assert.equal((await row(`${RUN}-wh-order`)).status, 'paid', 'a late unpaid snapshot must not downgrade a paid gift')
     assert.equal((await send('checkout.session.expired', session(`${RUN}-wh-order`, { status: 'expired', payment_status: 'unpaid' }))).status, 200)
     assert.equal((await row(`${RUN}-wh-order`)).status, 'paid')
+  })
+
+  it('records recurring invoice payment intents and applies partial and full refunds', async () => {
+    const parentId = `${RUN}-renew-parent`
+    const subscriptionId = `sub_${RUN}_renew`
+    const invoiceId = `in_${RUN}_renew`
+    const paymentIntentId = `pi_${RUN}_renew`
+    await insertSubscription(parentId, subscriptionId, 'paid')
+
+    assert.equal((await send('invoice.paid', invoice(parentId, subscriptionId, invoiceId, paymentIntentId))).status, 200)
+    let renewal = await invoiceRow(invoiceId)
+    assert.equal(renewal.stripePaymentIntentId, paymentIntentId)
+    assert.equal(renewal.status, 'paid')
+
+    assert.equal((await send('charge.refunded', charge(`ch_${RUN}_renew`, paymentIntentId, 1200, false))).status, 200)
+    renewal = await invoiceRow(invoiceId)
+    assert.deepEqual({ status: renewal.status, amountReceived: renewal.amountReceived, amountRefunded: renewal.amountRefunded }, { status: 'partially_refunded', amountReceived: 5000, amountRefunded: 1200 })
+
+    assert.equal((await send('invoice.payment_failed', invoice(parentId, subscriptionId, invoiceId, paymentIntentId, { status: 'open', amount_paid: 0 }))).status, 200)
+    assert.equal((await invoiceRow(invoiceId)).status, 'partially_refunded', 'a late failed invoice event must not undo a paid/refunded payment')
+
+    assert.equal((await send('charge.refunded', charge(`ch_${RUN}_renew`, paymentIntentId, 5000, true))).status, 200)
+    renewal = await invoiceRow(invoiceId)
+    assert.deepEqual({ status: renewal.status, amountRefunded: renewal.amountRefunded }, { status: 'refunded', amountRefunded: 5000 })
+  })
+
+  it('applies a refund delivered before the recurring invoice event', async () => {
+    const parentId = `${RUN}-refund-first-parent`
+    const subscriptionId = `sub_${RUN}_refund_first`
+    const invoiceId = `in_${RUN}_refund_first`
+    const paymentIntentId = `pi_${RUN}_refund_first`
+    await insertSubscription(parentId, subscriptionId, 'paid')
+
+    assert.equal((await send('charge.refunded', charge(`ch_${RUN}_refund_first`, paymentIntentId, 5000, true))).status, 200)
+    assert.equal((await send('invoice.paid', invoice(parentId, subscriptionId, invoiceId, paymentIntentId))).status, 200)
+    const renewal = await invoiceRow(invoiceId)
+    assert.deepEqual({ status: renewal.status, amountRefunded: renewal.amountRefunded }, { status: 'refunded', amountRefunded: 5000 })
+  })
+
+  it('links the initial subscription invoice so its refund updates the original gift', async () => {
+    const parentId = `${RUN}-initial-subscription`
+    const subscriptionId = `sub_${RUN}_initial`
+    const invoiceId = `in_${RUN}_initial`
+    const paymentIntentId = `pi_${RUN}_initial`
+    await insertSubscription(parentId, subscriptionId)
+
+    assert.equal((await send('invoice.paid', invoice(parentId, subscriptionId, invoiceId, paymentIntentId, { billing_reason: 'subscription_create' }))).status, 200)
+    assert.equal((await row(parentId)).status, 'paid')
+    assert.equal((await send('charge.refunded', charge(`ch_${RUN}_initial`, paymentIntentId, 5000, true))).status, 200)
+    assert.equal((await row(parentId)).status, 'refunded')
   })
 
   it('rejects a forged signature', async () => {

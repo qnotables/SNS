@@ -54,27 +54,41 @@ describe('Donation availability (test/live isolation)', () => {
 })
 
 describe('Financial reporting accuracy', () => {
-  it('counts only live, paid gifts as revenue', () => {
-    assert.equal(countsAsRevenue({ status: 'paid', livemode: true }), true)
-    assert.equal(countsAsRevenue({ status: 'paid', livemode: false }), false)
-    assert.equal(countsAsRevenue({ status: 'paid', livemode: null }), false)
-    assert.equal(countsAsRevenue({ status: 'pending', livemode: true }), false)
-    assert.equal(countsAsRevenue({ status: 'refunded', livemode: true }), false)
+  it('counts only live paid gifts and partially refunded gifts with funds remaining', () => {
+    assert.equal(countsAsRevenue({ status: 'paid', livemode: true, amount: 100 }), true)
+    assert.equal(countsAsRevenue({ status: 'paid', livemode: false, amount: 100 }), false)
+    assert.equal(countsAsRevenue({ status: 'paid', livemode: null, amount: 100 }), false)
+    assert.equal(countsAsRevenue({ status: 'pending', livemode: true, amount: 100 }), false)
+    assert.equal(countsAsRevenue({ status: 'refunded', livemode: true, amount: 5000 }), false)
+    assert.equal(countsAsRevenue({ status: 'partially_refunded', livemode: true, amount: 5000, amountRefunded: 1000 }), true)
+    assert.equal(countsAsRevenue({ status: 'partially_refunded', livemode: true, amount: 5000, amountRefunded: null }), false)
+    assert.equal(countsAsRevenue({ status: 'partially_refunded', livemode: true, amount: 5000, amountRefunded: 5000 }), false)
   })
 
   it('reproduces the 12 historical production rows as zero revenue', () => {
     const historical = [...Array(2)].map(() => ({ status: 'paid', livemode: false, amount: 5000 })).concat([...Array(10)].map(() => ({ status: 'canceled', livemode: false, amount: 2500 })))
-    assert.deepEqual(summarizeRevenue(historical), { totalCents: 0, paidCount: 0, excludedTestCount: 12, unclassifiedCount: 0 })
+    assert.deepEqual(summarizeRevenue(historical), { totalCents: 0, paidCount: 0, partiallyRefundedCount: 0, excludedTestCount: 12, unclassifiedCount: 0 })
   })
 
   it('sums received amounts for live paid gifts and reports exclusions', () => {
     const summary = summarizeRevenue([
       { status: 'paid', livemode: true, amount: 5000, amountReceived: 5000 },
       { status: 'paid', livemode: true, amount: 2500, amountReceived: null },
+      { status: 'partially_refunded', livemode: true, amount: 5000, amountReceived: 5000, amountRefunded: 1500 },
       { status: 'paid', livemode: false, amount: 9900 },
       { status: 'paid', livemode: null, amount: 1000 },
+      { status: 'partially_refunded', livemode: true, amount: 3000, amountReceived: 3000, amountRefunded: null },
     ])
-    assert.deepEqual(summary, { totalCents: 7500, paidCount: 2, excludedTestCount: 1, unclassifiedCount: 1 })
+    assert.deepEqual(summary, { totalCents: 11000, paidCount: 2, partiallyRefundedCount: 1, excludedTestCount: 1, unclassifiedCount: 2 })
+  })
+
+  it('subtracts partial refunds from confirmed live revenue', () => {
+    const summary = summarizeRevenue([
+      { status: 'paid', livemode: true, amount: 5000, amountReceived: 5000, amountRefunded: 0 },
+      { status: 'partially_refunded', livemode: true, amount: 8000, amountReceived: 8000, amountRefunded: 3000 },
+      { status: 'refunded', livemode: true, amount: 4000, amountReceived: 4000, amountRefunded: 4000 },
+    ])
+    assert.deepEqual(summary, { totalCents: 10000, paidCount: 1, partiallyRefundedCount: 1, excludedTestCount: 0, unclassifiedCount: 0 })
   })
 
   it('never marks a session paid when the amount or currency differs from the recorded intent', () => {

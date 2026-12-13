@@ -1,14 +1,63 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq, notInArray, sql } from 'drizzle-orm'
+import { and, eq, isNull, notInArray, or, sql } from 'drizzle-orm'
 import { NextResponse } from 'next/server'
 import type Stripe from 'stripe'
 import { db } from '@/lib/db'
-import { donations, stripeEvents } from '@/lib/db/schema'
+import { donations, stripeEvents, stripeRefunds } from '@/lib/db/schema'
 import { statusFromCheckoutSession, stripeId, terminalStatuses } from '@/lib/donation-status'
 import { stripe } from '@/lib/stripe'
 import { expectedMode, webhookSecretFor } from '@/lib/stripe-mode'
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type DonationRefundRow = Pick<typeof donations.$inferSelect, 'id' | 'amount' | 'amountReceived' | 'amountRefunded' | 'livemode' | 'stripePaymentIntentId' | 'stripeInvoiceId'>
+
+async function paymentIntentFromInvoice(invoiceId: string, invoice?: Stripe.Invoice | null): Promise<string | null> {
+  const embeddedPayments = invoice?.payments?.data ?? []
+  for (const item of embeddedPayments) {
+    if (item.payment.type !== 'payment_intent') continue
+    const paymentIntentId = stripeId(item.payment.payment_intent)
+    if (paymentIntentId) return paymentIntentId
+  }
+
+  // Some webhook payloads omit the expandable invoice payments list. Fetch it so
+  // refunds can still be linked to the renewal row even when the event arrives later.
+  const payments = await stripe.invoicePayments.list({ invoice: invoiceId, limit: 100 })
+  for (const item of payments.data) {
+    if (item.payment.type !== 'payment_intent') continue
+    const paymentIntentId = stripeId(item.payment.payment_intent)
+    if (paymentIntentId) return paymentIntentId
+  }
+  return null
+}
+
+/** Applies cumulative refund amounts after either the donation or its invoice is linked. */
+async function applyPendingRefunds(tx: Tx, row: DonationRefundRow) {
+  if (row.livemode === null) return row
+  const matches = [
+    eq(stripeRefunds.donationId, row.id),
+    ...(row.stripePaymentIntentId ? [eq(stripeRefunds.paymentIntentId, row.stripePaymentIntentId)] : []),
+  ]
+
+  const [refunds] = await tx
+    .select({ amount: sql<number>`coalesce(sum(${stripeRefunds.amountRefunded}), 0)::int` })
+    .from(stripeRefunds)
+    .where(and(eq(stripeRefunds.livemode, row.livemode), or(...matches)))
+  const grossAmount = row.amountReceived ?? row.amount
+  const amountRefunded = Math.max(row.amountRefunded ?? 0, Math.min(Number(refunds?.amount ?? 0), grossAmount))
+  if (!amountRefunded) return row
+
+  const [updated] = await tx
+    .update(donations)
+    .set({
+      amountRefunded,
+      status: amountRefunded >= grossAmount ? 'refunded' : 'partially_refunded',
+      statusReason: 'refunded_in_stripe',
+      updatedAt: new Date(),
+    })
+    .where(eq(donations.id, row.id))
+    .returning()
+  return updated ?? row
+}
 
 async function handleCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, eventType: string) {
   const donationId = session.metadata?.donationId ?? session.client_reference_id
@@ -25,6 +74,10 @@ async function handleCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, e
     return
   }
 
+  const invoiceId = stripeId(session.invoice) ?? stored.stripeInvoiceId
+  const expandedInvoice = typeof session.invoice === 'object' ? session.invoice : null
+  const paymentIntentId = stripeId(session.payment_intent) ?? stored.stripePaymentIntentId ??
+    (invoiceId ? await paymentIntentFromInvoice(invoiceId, expandedInvoice) : null)
   const derived = eventType === 'checkout.session.async_payment_failed'
     ? { status: 'failed' as const, reason: 'async_payment_failed' }
     : statusFromCheckoutSession(session, stored)
@@ -34,14 +87,15 @@ async function handleCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, e
   // refund, handled by `charge.refunded`, may change a paid row.
   const protectedStatuses = derived.status === 'paid' ? terminalStatuses : [...terminalStatuses, 'paid']
 
-  await tx
+  const [updated] = await tx
     .update(donations)
     .set({
       status: derived.status,
       statusReason: derived.reason,
       amountReceived: derived.status === 'paid' ? session.amount_total : stored.amountReceived,
       stripeSessionId: session.id,
-      stripePaymentIntentId: stripeId(session.payment_intent) ?? stored.stripePaymentIntentId,
+      stripeInvoiceId: invoiceId,
+      stripePaymentIntentId: paymentIntentId,
       stripeCustomerId: stripeId(session.customer) ?? stored.stripeCustomerId,
       stripeSubscriptionId: stripeId(session.subscription) ?? stored.stripeSubscriptionId,
       subscriptionStatus: session.subscription ? (stored.subscriptionStatus ?? 'active') : null,
@@ -49,27 +103,60 @@ async function handleCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, e
       updatedAt: new Date(),
     })
     .where(and(eq(donations.id, donationId), notInArray(donations.status, protectedStatuses)))
+    .returning()
+  if (updated) await applyPendingRefunds(tx, updated)
 }
 
-/** Monthly renewals: one row per paid or failed invoice, linked to the original gift. */
+/** Updates the original gift for the subscription's first invoice and creates one row per renewal. */
 async function handleInvoice(tx: Tx, invoice: Stripe.Invoice, paid: boolean) {
   const subscriptionId = stripeId(invoice.parent?.subscription_details?.subscription)
-  if (!subscriptionId || !invoice.id) return
-  // The first invoice is already represented by the checkout row.
-  if (invoice.billing_reason === 'subscription_create') return
+  const invitedDonationId = invoice.parent?.subscription_details?.metadata?.donationId
+  if (!invoice.id || !subscriptionId) return
 
-  const [origin] = await tx.select().from(donations).where(and(eq(donations.stripeSubscriptionId, subscriptionId), sql`${donations.parentDonationId} is null`)).limit(1)
+  const paymentIntentId = await paymentIntentFromInvoice(invoice.id, invoice)
+  let [origin] = await tx.select().from(donations).where(and(eq(donations.stripeSubscriptionId, subscriptionId), isNull(donations.parentDonationId))).limit(1)
+  if (!origin && invitedDonationId) {
+    const [metadataOrigin] = await tx.select().from(donations).where(and(eq(donations.id, invitedDonationId), isNull(donations.parentDonationId))).limit(1)
+    origin = metadataOrigin
+  }
   if (!origin) {
-    console.warn('Invoice event for unknown subscription')
+    console.warn('Stripe invoice has no matching donation record')
+    return
+  }
+  if (origin.livemode !== null && origin.livemode !== invoice.livemode) {
+    console.warn('Stripe invoice mode differs from the recorded donation; ignored')
     return
   }
 
-  await tx
+  if (invoice.billing_reason === 'subscription_create') {
+    const [initialGift] = await tx
+      .update(donations)
+      .set({
+        stripeInvoiceId: invoice.id,
+        stripePaymentIntentId: paymentIntentId ?? origin.stripePaymentIntentId,
+        stripeSubscriptionId: subscriptionId,
+        livemode: invoice.livemode,
+        status: sql`case when ${donations.status} in ('paid', 'refunded', 'partially_refunded') then ${donations.status} else ${paid ? 'paid' : 'failed'} end`,
+        statusReason: sql`case when ${donations.status} in ('paid', 'refunded', 'partially_refunded') then ${donations.statusReason} else ${paid ? 'subscription_initial_payment' : 'initial_payment_failed'} end`,
+        amountReceived: sql`case when ${donations.status} in ('paid', 'refunded', 'partially_refunded') then ${donations.amountReceived} when ${paid} then ${invoice.amount_paid} else ${donations.amountReceived} end`,
+        updatedAt: new Date(),
+      })
+      .where(eq(donations.id, origin.id))
+      .returning()
+    if (initialGift) await applyPendingRefunds(tx, initialGift)
+    return
+  }
+
+  const nextStatus = paid ? 'paid' : 'failed'
+  const nextReason = paid ? 'subscription_renewal' : 'renewal_payment_failed'
+  const [renewal] = await tx
     .insert(donations)
     .values({
       id: randomUUID(),
       parentDonationId: origin.id,
       stripeInvoiceId: invoice.id,
+      stripePaymentIntentId: paymentIntentId,
+      amountRefunded: 0,
       livemode: invoice.livemode,
       stripeCustomerId: origin.stripeCustomerId,
       stripeSubscriptionId: subscriptionId,
@@ -80,13 +167,21 @@ async function handleInvoice(tx: Tx, invoice: Stripe.Invoice, paid: boolean) {
       currency: invoice.currency,
       donationType: 'monthly',
       program: origin.program,
-      status: paid ? 'paid' : 'failed',
-      statusReason: paid ? 'subscription_renewal' : 'renewal_payment_failed',
+      status: nextStatus,
+      statusReason: nextReason,
     })
     .onConflictDoUpdate({
       target: donations.stripeInvoiceId,
-      set: { status: paid ? 'paid' : 'failed', amountReceived: paid ? invoice.amount_paid : null, updatedAt: new Date() },
+      set: {
+        stripePaymentIntentId: paymentIntentId ? sql`coalesce(${donations.stripePaymentIntentId}, ${paymentIntentId})` : donations.stripePaymentIntentId,
+        status: sql`case when ${donations.status} in ('paid', 'refunded', 'partially_refunded') then ${donations.status} else ${nextStatus} end`,
+        statusReason: sql`case when ${donations.status} in ('paid', 'refunded', 'partially_refunded') then ${donations.statusReason} else ${nextReason} end`,
+        amountReceived: sql`case when ${donations.status} in ('paid', 'refunded', 'partially_refunded') then ${donations.amountReceived} else ${paid ? invoice.amount_paid : donations.amountReceived} end`,
+        updatedAt: new Date(),
+      },
     })
+    .returning()
+  if (renewal) await applyPendingRefunds(tx, renewal)
 }
 
 async function handleSubscription(tx: Tx, subscription: Stripe.Subscription) {
@@ -95,11 +190,51 @@ async function handleSubscription(tx: Tx, subscription: Stripe.Subscription) {
 
 async function handleRefund(tx: Tx, charge: Stripe.Charge) {
   const paymentIntentId = stripeId(charge.payment_intent)
-  if (!paymentIntentId || charge.amount_refunded <= 0) return
+  const donationId = charge.metadata?.donationId ?? null
+  if (!paymentIntentId && !donationId) return
+  if (charge.amount_refunded <= 0) return
+
   await tx
-    .update(donations)
-    .set({ status: charge.refunded ? 'refunded' : 'partially_refunded', statusReason: 'refunded_in_stripe', updatedAt: new Date() })
-    .where(eq(donations.stripePaymentIntentId, paymentIntentId))
+    .insert(stripeRefunds)
+    .values({
+      chargeId: charge.id,
+      donationId,
+      paymentIntentId,
+      amount: charge.amount_captured ?? charge.amount,
+      amountRefunded: charge.amount_refunded,
+      livemode: charge.livemode,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: stripeRefunds.chargeId,
+      set: {
+        donationId: donationId ? sql`coalesce(${stripeRefunds.donationId}, ${donationId})` : stripeRefunds.donationId,
+        paymentIntentId: paymentIntentId ? sql`coalesce(${stripeRefunds.paymentIntentId}, ${paymentIntentId})` : stripeRefunds.paymentIntentId,
+        amount: charge.amount_captured ?? charge.amount,
+        amountRefunded: charge.amount_refunded,
+        livemode: charge.livemode,
+        updatedAt: new Date(),
+      },
+    })
+
+  const matches = [
+    ...(paymentIntentId ? [eq(donations.stripePaymentIntentId, paymentIntentId)] : []),
+    ...(donationId ? [eq(donations.id, donationId)] : []),
+  ]
+  const rows = await tx.select().from(donations).where(and(or(...matches), or(eq(donations.livemode, charge.livemode), isNull(donations.livemode))))
+  for (const row of rows) {
+    const [mapped] = await tx
+      .update(donations)
+      .set({
+        stripePaymentIntentId: paymentIntentId ?? row.stripePaymentIntentId,
+        amountReceived: row.amountReceived ?? charge.amount_captured ?? charge.amount,
+        livemode: charge.livemode,
+        updatedAt: new Date(),
+      })
+      .where(eq(donations.id, row.id))
+      .returning()
+    if (mapped) await applyPendingRefunds(tx, mapped)
+  }
 }
 
 export async function POST(request: Request) {

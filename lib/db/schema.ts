@@ -62,6 +62,7 @@ export const donations = pgTable('donations', {
   stripeInvoiceId: text('stripe_invoice_id').unique(),
   subscriptionStatus: text('subscription_status'),
   amountReceived: integer('amount_received'),
+  amountRefunded: integer('amount_refunded'),
   statusReason: text('status_reason'),
   parentDonationId: text('parent_donation_id'),
   livemode: boolean('livemode'),
@@ -112,6 +113,17 @@ export const stripeEvents = pgTable('stripe_events', {
   id: text('id').primaryKey(),
   type: text('type').notNull(),
   receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+export const stripeRefunds = pgTable('stripe_refunds', {
+  chargeId: text('charge_id').primaryKey(),
+  donationId: text('donation_id'),
+  paymentIntentId: text('payment_intent_id'),
+  amount: integer('amount').notNull(),
+  amountRefunded: integer('amount_refunded').notNull(),
+  livemode: boolean('livemode').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
 
 export const staffTokens = pgTable('staff_tokens', {
