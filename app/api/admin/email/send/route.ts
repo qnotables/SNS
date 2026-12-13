@@ -5,10 +5,13 @@ import { denied, readJson } from '@/lib/admin-response'
 import { recordAudit } from '@/lib/audit'
 import { authorize } from '@/lib/authz'
 import { db } from '@/lib/db'
-import { outboundEmails } from '@/lib/db/schema'
+import { mailOutbox, outboundEmails } from '@/lib/db/schema'
 import { emailPattern } from '@/lib/validation'
+import { withinRateLimit } from '@/lib/rate-limit'
 
 const MAX_RECIPIENTS = 50
+const STAFF_RECIPIENTS_PER_HOUR = 100
+const GLOBAL_RECIPIENTS_PER_HOUR = 500
 
 function emailsFrom(value: unknown) {
   return String(value ?? '')
@@ -40,6 +43,27 @@ export async function POST(request: Request) {
   if (htmlBody.length > 500_000 || textBody.length > 100_000) return NextResponse.json({ error: 'The email body is too large.' }, { status: 400 })
 
   const id = randomUUID()
+  const recipientCount = to.length + cc.length
+  const staffLimitKey = `admin-email:staff:${authorization.staff.userId}`
+  if (!(await withinRateLimit(staffLimitKey, STAFF_RECIPIENTS_PER_HOUR, 3600, 'closed', recipientCount))) {
+    return NextResponse.json({ error: 'Email sending limit reached or unavailable. Try again later.' }, { status: 429 })
+  }
+  if (!(await withinRateLimit('admin-email:global', GLOBAL_RECIPIENTS_PER_HOUR, 3600, 'closed', recipientCount))) {
+    return NextResponse.json({ error: 'Email sending limit reached or unavailable. Try again later.' }, { status: 429 })
+  }
+
+  if (process.env.VERCEL_ENV !== 'production') {
+    await db.insert(mailOutbox).values({
+      id,
+      toEmail: [...to, ...cc].join(', '),
+      subject,
+      textBody: textBody || htmlBody,
+      purpose: 'admin-email',
+    })
+    await recordAudit(authorization.staff, { action: 'email.send.sandboxed', targetType: 'outbound_email', targetId: id, metadata: { recipients: recipientCount } })
+    return NextResponse.json({ ok: true, id, sandbox: true })
+  }
+
   const apiKey = process.env.RESEND_API_KEY
   if (!apiKey) return NextResponse.json({ error: 'Email service is not configured.' }, { status: 503 })
 

@@ -7,7 +7,7 @@
 
 | Decision | Status | Blocking items |
 |---|---|---|
-| Merge PR #19 | **NO-GO** until outstanding code-review findings are addressed, the PR is ready, the backup is confirmed, and production migrations are applied | Password reset and production redeploy completed 2026-12-13. PR #19 remains Draft; migrations 0001–0004 still need an approved dry run and application. |
+| Merge PR #19 | **NO-GO** until the PR is ready, the backup is confirmed, and production migrations are applied | The code-review blockers are fixed on the working branch. Password reset and production redeploy completed 2026-12-13. PR #19 remains Draft; migrations 0001–0004 still need an approved dry run and application. |
 | Accept live donations | **NO-GO** | Live keys split per environment, live webhook registered, `STRIPE_WEBHOOK_SECRET_LIVE` set, `DONATIONS_ENABLED=true`, and a successful $1 live gift plus refund. |
 
 ## Environments and credentials
@@ -131,6 +131,10 @@ Use break-glass only if Resend can't deliver **and** you have confirmed the pers
 | finance | no | no | no | yes | no | no | no |
 | editor | no | no | no | no | no | yes | no |
 
+## News editor access
+
+`/admin/news` is protected by `news:manage` (`owner` or `editor`). The separate CMS gateway at port 3030 requires a one-use, five-minute ticket issued only by that page, then a 15-minute HttpOnly session. Direct access without the ticket returns 401; non-production admin email sends go to `mail_outbox` and are not delivered.
+
 ## Abuse protection
 
 | Endpoint | BotID | Rate limit | If the limiter's database is down |
@@ -138,6 +142,7 @@ Use break-glass only if Resend can't deliver **and** you have confirmed the pers
 | Assistance requests (`/api/inquiries`, type `assistance`) | yes | 5 / 10 min per IP | **open**, so a veteran is never blocked |
 | Contact and volunteer forms | yes | 5 / 10 min per IP | closed |
 | Notification emails from intake | — | 60 / hour globally (the record is always saved) | closed |
+| Admin email compose | — | 100 recipients / hour per staff; 500 / hour globally | closed; non-production writes to `mail_outbox` |
 | Donation checkout (server action on `/donate`) | yes | 10 / 10 min per IP | closed |
 | Sign-in and sign-up (`/api/auth/*/email`) | yes | Better Auth database limiter (10 / 5 min, 5 / hour) | closed |
 | Invitation acceptance and email verification | yes | 10 / 10 min per IP (+ 3 / hour per user for sends) | closed |
@@ -168,11 +173,13 @@ BotID is invisible and has no CAPTCHA, so it doesn't affect screen-reader or key
 
 ```bash
 pnpm test               # unit tests: test/live policy, refund math, tokens, rate-limit failure modes
-pnpm test:integration   # needs `pnpm dev`; refuses to run against the production host when its URL is available
+SNS_CMS_TEST_BASE_URL=http://localhost:3030 pnpm test:integration  # needs Next dev + the protected CMS gateway; production-host probe needs DATABASE_URL
 ```
 
 The integration suite covers:
-- production isolation, and backward compatibility with the previous release's SQL;
+- production isolation, environment-specific DB/auth credential selection, and backward compatibility with the previous release's SQL;
+- direct CMS access denial, one-use editor ticket redemption, and session access;
+- recipient-weighted admin email limits and non-production mail sink behavior;
 - webhook mode mismatch, mode conflict, duplicate events, out-of-order checkout/invoice events, recurring invoice payment-intent linkage, early and partial/full refunds, and forged signatures;
 - invitation abuse: no token, a token used for another address, reuse, expiry, and reissue;
 - verification: unverified redirect, single-use, and expiry;
@@ -184,7 +191,7 @@ The integration suite covers:
 - **Code:** Vercel Instant Rollback to the previous production deployment. The schema changes are additive, so no database rollback is needed.
 - **Data:** restore from the `pre-pr19` branch.
 - **Classification:** `update donations set livemode = null where …` returns rows to unclassified. They're still excluded from revenue.
-- Don't delete the `SNS_*` variables without replacing them. If they're missing, Preview and Development fall back to the integration variables until those are limited to Production (rotation step 1).
+- Don't delete the `SNS_*` variables without replacing them. Preview and Development fail closed if their isolated database URL or auth secret is missing; they never fall back to Production integration credentials.
 
 ## Operating costs
 
@@ -201,7 +208,7 @@ The integration suite covers:
 - **App role privileges:** production still connects as the owner role (fixed by Option B after merge).
 - **Credentials outside Vercel:** reset the `neondb_owner` password on the dev branch; it still holds the pre-rotation value.
 - **Production schema:** migrations 0001–0004 remain pending; take the pre-migration backup and apply them after approval.
-- **Code-review blockers before marking PR ready:** `lib/db/index.ts` can fall back to the integration database URL if the isolated URL is missing; the preview CMS service does not enforce the app's editor role; repeated admin email sends lack an aggregate rate limit.
+- **Code-review blockers:** addressed on the working branch. Database and auth credentials fail closed by environment; the CMS gateway requires a one-use editor ticket (5-minute ticket, 15-minute session); admin email sends are recipient-weighted and capped per staff member and globally.
 - **Older preview deployments:** the integration no longer targets Preview or Development; `SNS_DATABASE_URL` remains set for the isolated dev branch.
 - **Email domain:** DMARC is `p=none`. Add an `rua` reporting address, then move to `quarantine`.
 - **Staff MFA:** none yet. Better Auth `twoFactor` is recommended for owners and case managers.

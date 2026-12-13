@@ -1,6 +1,7 @@
 import 'server-only'
 
 import { createHmac } from 'node:crypto'
+import { authSecretForEnvironment } from '@/lib/runtime-config'
 import { siteUrl } from '@/lib/seo'
 
 export function clientIp(headers: Headers): string {
@@ -9,8 +10,7 @@ export function clientIp(headers: Headers): string {
 
 // IPs are personal data, so only a keyed hash is stored for rate limiting and audit.
 export function hashIp(ip: string): string {
-  const key = process.env.SNS_AUTH_SECRET || process.env.BETTER_AUTH_SECRET || 'sns-ip-hash'
-  return createHmac('sha256', key).update(ip).digest('hex').slice(0, 32)
+  return createHmac('sha256', authSecretForEnvironment()).update(ip).digest('hex').slice(0, 32)
 }
 
 /** Absolute origin for links in emails and redirects. Production always uses the canonical domain. */

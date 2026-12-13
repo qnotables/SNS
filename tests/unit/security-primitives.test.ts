@@ -2,6 +2,53 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { evaluateRateLimit } from '../../lib/rate-limit-core'
 import { generateToken, hashToken, isWellFormedToken, tokenLifetimes } from '../../lib/token-crypto'
+import { authSecretForEnvironment, databaseUrlForEnvironment } from '../../lib/runtime-config'
+import { createCmsEditorSession, createCmsEditorTicket, verifyCmsEditorToken } from '../../lib/cms-editor-token'
+
+describe('Runtime database and auth credential isolation', () => {
+  it('uses only Production database and auth secrets in Production', () => {
+    assert.equal(databaseUrlForEnvironment({ VERCEL_ENV: 'production', DATABASE_URL: 'postgres://prod', SNS_DATABASE_URL: 'postgres://dev' }), 'postgres://prod')
+    assert.equal(authSecretForEnvironment({ VERCEL_ENV: 'production', BETTER_AUTH_SECRET: 'prod-secret', SNS_AUTH_SECRET: 'dev-secret' }), 'prod-secret')
+  })
+
+  it('uses only SNS database and auth values outside Production', () => {
+    for (const VERCEL_ENV of ['preview', 'development', undefined]) {
+      assert.equal(databaseUrlForEnvironment({ VERCEL_ENV, DATABASE_URL: 'postgres://prod', SNS_DATABASE_URL: 'postgres://isolated' }), 'postgres://isolated')
+      assert.equal(authSecretForEnvironment({ VERCEL_ENV, BETTER_AUTH_SECRET: 'prod-secret', SNS_AUTH_SECRET: 'isolated-secret' }), 'isolated-secret')
+    }
+  })
+
+  it('fails closed when an environment-specific value is missing', () => {
+    assert.throws(() => databaseUrlForEnvironment({ VERCEL_ENV: 'preview', DATABASE_URL: 'postgres://prod' }), /SNS_DATABASE_URL is required/)
+    assert.throws(() => authSecretForEnvironment({ VERCEL_ENV: 'development', BETTER_AUTH_SECRET: 'prod-secret' }), /SNS_AUTH_SECRET is required/)
+    assert.throws(() => databaseUrlForEnvironment({ VERCEL_ENV: 'production', SNS_DATABASE_URL: 'postgres://dev' }), /DATABASE_URL is required/)
+    assert.throws(() => authSecretForEnvironment({ VERCEL_ENV: 'production', SNS_AUTH_SECRET: 'dev-secret' }), /BETTER_AUTH_SECRET is required/)
+    assert.throws(() => databaseUrlForEnvironment({ VERCEL_ENV: 'staging', SNS_DATABASE_URL: 'postgres://isolated' }), /Unsupported VERCEL_ENV/)
+  })
+})
+
+describe('CMS editor access tickets', () => {
+  it('allows only editor roles with short-lived, signed tickets', () => {
+    const secret = 'test-only-cms-secret'
+    const ticket = createCmsEditorTicket({ userId: 'editor-1', role: 'editor' }, secret, 1_000_000)
+    const claims = verifyCmsEditorToken(ticket, secret, 'ticket', 1_000_001)
+    assert.equal(claims?.subject, 'editor-1')
+    assert.equal(claims?.role, 'editor')
+    assert.equal(verifyCmsEditorToken(ticket, secret, 'ticket', 1_301_000), null)
+    assert.equal(verifyCmsEditorToken(`${ticket}x`, secret, 'ticket', 1_000_001), null)
+    assert.throws(() => createCmsEditorTicket({ userId: 'finance-1', role: 'finance' }, secret, 1_000_000), /owner or editor/)
+  })
+
+  it('exchanges a valid ticket for a finite session token', () => {
+    const secret = 'test-only-cms-secret'
+    const ticket = createCmsEditorTicket({ userId: 'owner-1', role: 'owner' }, secret, 1_000_000)
+    const claims = verifyCmsEditorToken(ticket, secret, 'ticket', 1_000_001)
+    assert.ok(claims)
+    const session = createCmsEditorSession(claims, secret, 1_000_001)
+    assert.equal(verifyCmsEditorToken(session, secret, 'session', 1_000_002)?.subject, 'owner-1')
+    assert.equal(verifyCmsEditorToken(session, secret, 'session', 1_902_000), null)
+  })
+})
 
 describe('Verification tokens', () => {
   it('are 256-bit, URL-safe, and unique', () => {

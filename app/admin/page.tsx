@@ -23,7 +23,7 @@ export default async function AdminHomePage() {
     <section className="bg-secondary py-12 sm:py-16">
       <Container>
         <AdminNav staff={staff} current="/admin" />
-        {can(staff, 'news:manage') && <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border border-border bg-card p-5"><div><p className="eyebrow text-primary">Publishing</p><p className="mt-1 text-sm text-muted-foreground">Create drafts and publish verified News & Updates.</p></div><CmsEditorLink /></div>}
+        {can(staff, 'news:manage') && <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border border-border bg-card p-5"><div><p className="eyebrow text-primary">Publishing</p><p className="mt-1 text-sm text-muted-foreground">Create drafts and publish verified News & Updates.</p></div><CmsEditorLink staff={staff} /></div>}
         {sections.length ? (
           <ul className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {sections.map((section) => (

@@ -3,6 +3,7 @@ import { APIError } from 'better-auth/api'
 import { pool } from '@/lib/db'
 import { findStaffRole } from '@/lib/staff'
 import { consumeStaffToken } from '@/lib/staff-tokens'
+import { authSecretForEnvironment } from '@/lib/runtime-config'
 
 export const INVITE_TOKEN_HEADER = 'x-sns-invite-token'
 
@@ -10,7 +11,7 @@ export const auth = betterAuth({
   database: pool,
   // Preview and Development get their own secret (SNS_AUTH_SECRET) so a session
   // minted outside production can never be replayed against production.
-  secret: process.env.SNS_AUTH_SECRET || process.env.BETTER_AUTH_SECRET,
+  secret: authSecretForEnvironment(),
   baseURL:
     process.env.BETTER_AUTH_URL ??
     (process.env.VERCEL_PROJECT_PRODUCTION_URL

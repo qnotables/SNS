@@ -1,14 +1,18 @@
 // Integration tests against a running dev server and the isolated Neon dev branch.
 // Run with: pnpm test:integration   (requires `pnpm dev` and SNS_DATABASE_URL;
-// DATABASE_URL is optional and enables the production-host rejection check.)
+// DATABASE_URL enables the production-host rejection check; SNS_CMS_TEST_BASE_URL
+// enables the protected CMS gateway flow test.)
 // No secret, token, or connection string is ever printed.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { after, before, describe, it } from 'node:test'
 import pg from 'pg'
 import Stripe from 'stripe'
+import { evaluateRateLimit, rateLimitCounterSql } from '../../lib/rate-limit-core'
+import { createCmsEditorTicket, cmsEditorSessionCookie, cmsEditorTicketParameter } from '../../lib/cms-editor-token'
 
 const BASE = process.env.SNS_TEST_BASE_URL ?? 'http://localhost:3000'
+const CMS_BASE = process.env.SNS_CMS_TEST_BASE_URL
 const appUrl = process.env.SNS_DATABASE_URL ?? ''
 const prodUrl = process.env.DATABASE_URL ?? ''
 const RUN = `qa${Date.now().toString(36)}`
@@ -68,7 +72,56 @@ after(async () => {
   await db.query(`delete from donations where donor_email like $1`, [`${RUN}%`])
   await db.query(`delete from stripe_events where id like $1`, [`evt_${RUN}%`])
   await db.query(`delete from stripe_refunds where charge_id like $1`, [`ch_${RUN}%`])
+  await db.query(`delete from rate_limits where key like $1`, [`${RUN}%`])
   await db.end()
+})
+
+describe('Recipient-weighted rate limits', () => {
+  it('charges each recipient against the fixed-window counter', async () => {
+    const key = `${RUN}:admin-email-recipient-limit`
+    const count = async (weight: number) => {
+      const result = await db.query<{ count: number }>(rateLimitCounterSql, [key, 3600, weight])
+      return result.rows[0].count
+    }
+
+    assert.equal(await count(50), 50)
+    assert.equal(await count(50), 100)
+    const exceeded = await count(2)
+    assert.equal(exceeded, 102)
+    assert.equal(await evaluateRateLimit(async () => exceeded, 100, 'closed'), false)
+  })
+})
+
+describe('CMS editor access gateway', () => {
+  it('blocks direct access and redeems a one-use editor ticket', { skip: !CMS_BASE }, async () => {
+    const base = CMS_BASE!
+    assert.equal((await fetch(`${base}/`, { redirect: 'manual' })).status, 401)
+
+    const ticket = createCmsEditorTicket({ userId: `${RUN}-editor`, role: 'editor' })
+    const body = new URLSearchParams({ [cmsEditorTicketParameter]: ticket })
+    const redemption = await fetch(`${base}/__sns/cms-access`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    })
+    assert.equal(redemption.status, 303)
+    const cookie = redemption.headers.getSetCookie().find((value) => value.startsWith(`${cmsEditorSessionCookie}=`))?.split(';')[0]
+    assert.ok(cookie, 'an authorized ticket should create an HttpOnly session cookie')
+    const dashboard = await fetch(`${base}/`, { headers: { cookie } })
+    assert.equal(dashboard.status, 200)
+    assert.match(dashboard.headers.get('content-type') ?? '', /text\/html/)
+    const crossOriginWrite = await fetch(`${base}/`, { method: 'POST', headers: { cookie, origin: 'https://attacker.example' }, body: '' })
+    assert.equal(crossOriginWrite.status, 403)
+
+    const replay = await fetch(`${base}/__sns/cms-access`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    })
+    assert.equal(replay.status, 403, 'a redeemed ticket cannot be replayed')
+  })
 })
 
 describe('Production database isolation', () => {
@@ -275,6 +328,12 @@ describe('Staff invitations', () => {
     assert.notEqual(first, second)
     assert.equal((await fetch(`${BASE}/api/staff/accept-invite`, json({ token: first, name: 'Old link', password }))).status, 400)
   })
+
+  it('accepts the reissued case-manager invitation for email limit testing', async () => {
+    const token = await latestToken(emails.second, 'staff-invite')
+    assert.equal((await fetch(`${BASE}/api/staff/accept-invite`, json({ token, name: 'QA Case Manager', password }))).status, 200)
+  })
+
 })
 
 describe('Email verification and administrator access', () => {
@@ -317,6 +376,53 @@ describe('Email verification and administrator access', () => {
     const editorCookie = await signIn(emails.editor)
     assert.equal((await get('/admin/news', editorCookie)).status, 200)
     assert.match((await get('/admin/inquiries', editorCookie)).headers.get('location') ?? '', /\/admin$/)
+  })
+
+  it('blocks admin email batches when their recipient weight exceeds the staff window', async () => {
+    const domain = process.env.RESEND_EMAIL_DOMAIN
+    assert.ok(domain, 'RESEND_EMAIL_DOMAIN must be configured')
+    const { rows } = await db.query(`select id from "user" where lower(email) = $1`, [emails.second])
+    assert.equal(rows.length, 1)
+    const key = `admin-email:staff:${rows[0].id}`
+    const recipient1 = `${RUN}-email-one@example.com`
+    const recipient2 = `${RUN}-email-two@example.com`
+
+    try {
+      await db.query(`insert into rate_limits (key, count, window_start) values ($1, 99, now()) on conflict (key) do update set count = 99, window_start = now()`, [key])
+      const response = await fetch(`${BASE}/api/admin/email/send`, json({ from: `qa@${domain}`, to: `${recipient1}, ${recipient2}`, subject: 'QA throttling check', textBody: 'This batch should be blocked before delivery.' }, await signIn(emails.second)))
+      assert.equal(response.status, 429)
+      const { rows: limited } = await db.query(`select count from rate_limits where key = $1`, [key])
+      assert.equal(limited[0].count, 101, 'the entire recipient batch is charged atomically')
+      const { rowCount } = await db.query(`select 1 from mail_outbox where to_email like $1`, [`%${RUN}-email-one@example.com%`])
+      assert.equal(rowCount, 0, 'throttled requests are neither delivered nor queued')
+    } finally {
+      await db.query(`delete from rate_limits where key = $1`, [key])
+    }
+  })
+
+  it('stores non-production admin email in the mail sink without contacting Resend', async () => {
+    const domain = process.env.RESEND_EMAIL_DOMAIN
+    assert.ok(domain, 'RESEND_EMAIL_DOMAIN must be configured')
+    const { rows } = await db.query(`select id from "user" where lower(email) = $1`, [emails.second])
+    const staffKey = `admin-email:staff:${rows[0].id}`
+    const recipients = `${RUN}-sink@example.com`
+    const cookie = await signIn(emails.second)
+
+    await db.query(`delete from rate_limits where key = any($1)`, [[staffKey, 'admin-email:global']])
+    let outboxId: string | null = null
+    try {
+      const response = await fetch(`${BASE}/api/admin/email/send`, json({ from: `qa@${domain}`, to: recipients, subject: 'QA sandbox check', textBody: 'Must remain in the non-production mail sink.' }, cookie))
+      assert.equal(response.status, 200)
+      const result = await response.json() as { id: string; sandbox?: boolean }
+      outboxId = result.id
+      assert.equal(result.sandbox, true)
+      const { rowCount } = await db.query(`select 1 from mail_outbox where id = $1 and purpose = 'admin-email' and to_email = $2`, [result.id, recipients])
+      assert.equal(rowCount, 1)
+      assert.equal((await db.query(`select 1 from outbound_emails where id = $1`, [result.id])).rowCount, 0)
+    } finally {
+      if (outboxId) await db.query(`delete from mail_outbox where id = $1`, [outboxId])
+      await db.query(`delete from rate_limits where key = any($1)`, [[staffKey, 'admin-email:global']])
+    }
   })
 
   it('reports only live paid gifts as revenue on the finance dashboard', async () => {

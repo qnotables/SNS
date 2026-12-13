@@ -36,7 +36,7 @@ export default async function AdminNewsPage() {
               <Badge variant="secondary">{published.length} published</Badge>
             </div>
           </div>
-          <CmsEditorLink />
+          <CmsEditorLink staff={staff} />
         </section>
         <Alert role="note" className="mb-8 border-border bg-secondary">
           <Info aria-hidden="true" />
