@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Client } from 'pg'
 import { listMigrationFiles, preflightMigrations } from './migration-preflight'
+import { assertProductionMigrationApproval } from './production-migration-approval'
 import { resolveTargetDatabase } from './target-database'
 
 const args = process.argv.slice(2)
@@ -17,6 +18,9 @@ async function appliedMigrations(client: Client): Promise<Set<string>> {
 
 async function main() {
   const target = resolveTargetDatabase(args, { purpose: 'migrate' })
+  if (target.isProduction && !dryRun && !process.env.PRODUCTION_MIGRATION_APPROVAL?.trim()) {
+    throw new Error('Production migration apply is blocked. Use a Vercel Production build with an explicit PRODUCTION_MIGRATION_APPROVAL allowlist.')
+  }
   console.log(`Target: ${target.label} (${target.host})${dryRun ? ' [dry run, read-only]' : ''}`)
 
   const client = new Client({ connectionString: target.url })
@@ -32,6 +36,9 @@ async function main() {
     if (!pending.length) {
       console.log('No pending migrations.')
       return
+    }
+    if (target.isProduction && !dryRun) {
+      assertProductionMigrationApproval(pending, process.env.PRODUCTION_MIGRATION_APPROVAL)
     }
     if (dryRun) {
       for (const file of pending) console.log(`Would apply ${file}`)

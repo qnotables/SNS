@@ -63,14 +63,16 @@ A reset password can't be changed back to the old value, so recovery always move
 ## Database migrations
 
 ```bash
-pnpm db:migrate                         # Development: SNS_MIGRATION_DATABASE_URL, then SNS_DATABASE_URL
-pnpm db:migrate --production --dry-run  # Production-only runner: list pending files, read-only
-pnpm db:migrate --production            # Production-only runner: apply after explicit approval
+pnpm db:migrate  # Development branch only: SNS_MIGRATION_DATABASE_URL, then SNS_DATABASE_URL
 ```
 
-**Production runner requirements:** `--production` is required for every production target. For migrations, `scripts/target-database.ts` selects only the owner `DATABASE_URL`; for data scripts it prefers Production `SNS_DATABASE_URL` (the DML-only role from Option B) and falls back to `DATABASE_URL` until that role exists. Preview/Development require `SNS_DATABASE_URL` and never fall back to Production. Because the Neon integration is scoped to Production, the current Preview/Development workspace cannot run a production migration; it should fail with `DATABASE_URL is not set`. Run migrations only in an approved, isolated Production runner where the rotated owner `DATABASE_URL` is injected. Never copy it into an `SNS_*` variable or a Preview/Development env file. The runner prints the target label and hostname, not the connection string; verify the label is `PRODUCTION` before applying.
+Production migrations are run by the Vercel Production build runner; do not pull `DATABASE_URL` into a local file or GitHub.
 
-**Dry-run semantics:** `--dry-run` sets the PostgreSQL session read-only, reads the `schema_migrations` ledger, and runs preflight checks before listing pending filenames. Preflight verifies baseline/created table columns and types, checks duplicate non-null `stripe_invoice_id` values before 0002's unique index, checks existing refund/index shape, and rejects obvious `DROP`/`TRUNCATE`/`DELETE` migration statements. It does not execute migration SQL, prove all DDL will succeed, test app-role grants, or prevent races with concurrent writers; review the SQL and run grants checks separately. A real run creates `schema_migrations` if needed, repeats preflight, applies pending files in lexical order one transaction at a time, and records each successful filename. If a file fails, that file rolls back while prior files remain committed; inspect the ledger before rerunning.
+**Vercel Production runner:** `pnpm build` invokes `scripts/vercel-build.ts`. Only a Vercel Production build from `main` can use the Production migration URL. It performs a read-only preflight before Next.js builds. If there are pending migrations and `PRODUCTION_MIGRATION_APPROVAL` is unset or does not exactly match the comma-separated pending filenames, the build fails before deployment and applies nothing. After the backup and explicit review, set that non-secret allowlist in Vercel Settings → Vars → Production and redeploy the same `main` commit. The runner applies only that exact set, verifies no migrations remain, then builds the app. Remove the allowlist after the successful deployment; any later migration set will fail closed until separately approved. The rotated `DATABASE_URL` remains a Vercel Production secret and is never copied to GitHub or a local env file. Preview, Development, and local builds skip the Production runner.
+
+For data scripts, `scripts/target-database.ts` prefers Production `SNS_DATABASE_URL` (the DML-only role from Option B) and falls back to `DATABASE_URL` until that role exists. Preview/Development require `SNS_DATABASE_URL` and never fall back to Production.
+
+**Dry-run semantics:** `--dry-run` sets the PostgreSQL session read-only, reads the `schema_migrations` ledger, and runs preflight checks before listing pending filenames. Preflight verifies baseline/created table columns and types, checks duplicate non-null `stripe_invoice_id` values before 0002's unique index, checks existing refund/index shape, and rejects obvious `DROP`/`TRUNCATE`/`DELETE` migration statements. It does not execute migration SQL, prove all DDL will succeed, test app-role grants, or prevent races with concurrent writers; review the SQL and run grants checks separately. The approved Production build repeats preflight before applying each pending file in its own transaction, records successful filenames, then verifies the ledger is clear.
 
 - All migrations are additive. 0003 backfills `livemode = false` on rows whose Checkout Session ID starts with `cs_test_`. All 12 historical production rows match, and none start with `cs_live_`.
 - 0004 adds cumulative per-charge Stripe refund tracking and `donations.amount_refunded`; it maps recurring refunds even when the refund webhook arrives before its invoice webhook.
@@ -81,15 +83,15 @@ pnpm db:migrate --production            # Production-only runner: apply after ex
 
 1. Rerun `pnpm test` and `pnpm test:integration`.
 2. Confirm the production credential rotation (Option A) is complete and the current deployment is healthy; reset the dev branch owner password as a separate step.
-3. Create a Neon backup branch `pre-pr19` from `main`.
-4. From the Production-only runner, confirm the dry-run target and pending list; after the backup and approval, apply only pending migrations through 0004. Repeat the dry run and confirm `No pending migrations.`
-5. Confirm the **current** production site still works (public pages, admin sign-in, donate page).
-6. Merge PR #19 and wait for the Vercel deployment, then smoke-test:
+3. Create and verify a Neon backup branch `pre-pr19` from `main` before any production migration.
+4. Merge PR #19 after review. The first Vercel Production build runs the read-only preflight. If migrations are pending without an approval allowlist, it fails before deployment and leaves the current production deployment serving.
+5. Review the pending filenames in the build log. After confirming the backup and approving that exact list, set `PRODUCTION_MIGRATION_APPROVAL` in Vercel Production Vars and redeploy the same `main` commit. The runner applies the allowlisted migrations, verifies none remain, and only then builds/deploys the app. Remove the allowlist after the successful deployment.
+6. Smoke-test production:
    - homepage and crisis bar;
    - `/donate` shows **"Online giving is opening soon"** (production has a test key);
    - admin sign-in goes to `/admin/verify-email`; the emailed link (sent through Resend) confirms the address, and the dashboard opens;
    - the audit log shows `staff.verification.*`.
-7. After deployment, run `pnpm donations:reconcile --production --allow-test-mode` as a dry run in the protected Production runner and review its summary. It prefers Production `SNS_DATABASE_URL` after Option B, otherwise uses `DATABASE_URL`. Applying reconciliation writes production donation rows and requires separate explicit approval; it classifies the historical rows as test, keeping live revenue at $0.00.
+7. After deployment, run the donation reconciliation dry run in a protected Production context and review its summary. It prefers Production `SNS_DATABASE_URL` after Option B, otherwise uses `DATABASE_URL`. Applying reconciliation writes production donation rows and requires separate explicit approval; it classifies the historical rows as test, keeping live revenue at $0.00.
 8. Later: Option B app role, then the live-mode launch.
 
 ## Going live with Stripe
