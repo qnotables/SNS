@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { CmsEditorLink } from '@/components/admin/cms-editor-link'
 import { can, type Permission, type Staff } from '@/lib/authz'
 import { roleLabels } from '@/lib/staff'
 
@@ -20,6 +21,7 @@ export function AdminNav({ staff, current }: { staff: Staff; current: string }) 
         {sections.map((section) => (
           <Link key={section.href} href={section.href} aria-current={current === section.href ? 'page' : undefined} className="inline-flex min-h-10 items-center rounded-sm border border-border px-3 text-sm font-semibold text-foreground hover:bg-muted aria-[current=page]:bg-primary aria-[current=page]:text-primary-foreground">{section.label}</Link>
         ))}
+        <CmsEditorLink staff={staff} compact />
       </nav>
       <p className="text-sm text-muted-foreground">Signed in as <span className="font-semibold text-foreground">{staff.email}</span> · {roleLabels[staff.role]}</p>
     </div>
