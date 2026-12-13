@@ -5,15 +5,18 @@
 // No secret, token, or connection string is ever printed.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import pg from 'pg'
 import Stripe from 'stripe'
 import { evaluateRateLimit, rateLimitCounterSql } from '../../lib/rate-limit-core'
+import { listMigrationFiles, preflightMigrations } from '../../scripts/migration-preflight'
 import { createCmsEditorTicket, cmsEditorSessionCookie, cmsEditorTicketParameter } from '../../lib/cms-editor-token'
 
 const BASE = process.env.SNS_TEST_BASE_URL ?? 'http://localhost:3000'
 const CMS_BASE = process.env.SNS_CMS_TEST_BASE_URL
 const appUrl = process.env.SNS_DATABASE_URL ?? ''
+const migrationUrl = process.env.SNS_MIGRATION_DATABASE_URL ?? ''
 const prodUrl = process.env.DATABASE_URL ?? ''
 const RUN = `qa${Date.now().toString(36)}`
 const emails = { finance: `${RUN}-finance@example.com`, second: `${RUN}-second@example.com`, expired: `${RUN}-expired@example.com`, outsider: `${RUN}-outsider@example.com`, editor: `${RUN}-editor@example.com` }
@@ -141,6 +144,27 @@ describe('Production database isolation', () => {
 })
 
 describe('Migration backward compatibility', () => {
+  it('preflights the dev schema with the migration role in a read-only session', { skip: !migrationUrl }, async () => {
+    assert.equal(new URL(migrationUrl).hostname, new URL(appUrl).hostname)
+    if (prodUrl) assert.notEqual(new URL(migrationUrl).hostname, new URL(prodUrl).hostname)
+    const migrationClient = new pg.Client({ connectionString: migrationUrl })
+    await migrationClient.connect()
+    try {
+      await migrationClient.query('set default_transaction_read_only = on')
+      const migrationDirectory = join(process.cwd(), 'db', 'migrations')
+      const migrationFiles = listMigrationFiles(migrationDirectory)
+      const { rows: beforeRows } = await migrationClient.query<{ name: string }>('select name from schema_migrations order by name')
+      const applied = new Set(beforeRows.map((row) => row.name))
+      const pending = migrationFiles.filter((file) => !applied.has(file))
+      const checks = await preflightMigrations(migrationClient, { directory: migrationDirectory, migrationFiles, applied, pending })
+      const { rows: afterRows } = await migrationClient.query<{ name: string }>('select name from schema_migrations order by name')
+      assert.deepEqual(afterRows.map((row) => row.name), beforeRows.map((row) => row.name), 'preflight must not modify the migration ledger')
+      assert.ok(checks.includes('existing migration indexes have the expected uniqueness and columns'))
+    } finally {
+      await migrationClient.end()
+    }
+  })
+
   it('accepts the previous release’s donation, webhook, and inquiry SQL unchanged', async () => {
     const id = `${RUN}-legacy`
     await db.query(`insert into donations (id, stripe_session_id, donor_name, donor_email, amount, currency, donation_type, program, status) values ($1, null, 'QA', $2, 1000, 'usd', 'one-time', 'Where needed most', 'pending')`, [id, `${RUN}-legacy@example.com`])

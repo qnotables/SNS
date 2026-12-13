@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Client } from 'pg'
+import { listMigrationFiles, preflightMigrations } from './migration-preflight'
 import { resolveTargetDatabase } from './target-database'
 
 const args = process.argv.slice(2)
@@ -22,8 +23,11 @@ async function main() {
   await client.connect()
   try {
     if (dryRun) await client.query('set default_transaction_read_only = on')
+    const migrationFiles = listMigrationFiles(directory)
     const applied = await appliedMigrations(client)
-    const pending = readdirSync(directory).filter((file) => file.endsWith('.sql')).sort().filter((file) => !applied.has(file))
+    const pending = migrationFiles.filter((file) => !applied.has(file))
+    const preflightChecks = await preflightMigrations(client, { directory, migrationFiles, applied, pending })
+    for (const check of preflightChecks) console.log(`Preflight passed: ${check}`)
 
     if (!pending.length) {
       console.log('No pending migrations.')
