@@ -4,6 +4,7 @@
 // enables the protected CMS gateway flow test.)
 // No secret, token, or connection string is ever printed.
 import assert from 'node:assert/strict'
+import { get as httpGet } from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -37,6 +38,27 @@ const json = (body: unknown, cookie?: string, extraHeaders: Record<string, strin
 }
 const cookiesFrom = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(';')[0]).join('; ')
 const get = (path: string, cookie?: string) => fetch(`${BASE}${path}`, { redirect: 'manual', headers: cookie ? { cookie } : {} })
+
+async function getWithHost(path: string, cookie: string, host: string) {
+  const url = new URL(path, BASE)
+  assert.equal(url.protocol, 'http:', 'Host override checks require the local HTTP test server')
+  return new Promise<{ status: number; text: () => Promise<string> }>((resolve, reject) => {
+    const request = httpGet({
+      hostname: url.hostname,
+      port: Number(url.port || 80),
+      path: `${url.pathname}${url.search}`,
+      headers: { host, cookie },
+    }, (response) => {
+      const chunks: Buffer[] = []
+      response.on('data', (chunk: Buffer | string) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+      response.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8')
+        resolve({ status: response.statusCode ?? 0, text: async () => body })
+      })
+    })
+    request.on('error', reject)
+  })
+}
 
 function cli(...args: string[]) {
   const result = spawnSync('node_modules/.bin/tsx', ['scripts/grant-staff.ts', ...args, `--base-url=${BASE}`], { env: { ...process.env, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' })
@@ -393,13 +415,23 @@ describe('Email verification and administrator access', () => {
     await db.query(`update "user" set "emailVerified" = true where lower(email) = $1`, [emails.finance])
   })
 
-  it('allows the editor role to manage News but not private inquiries', async () => {
+  it('shows the Blog Editor link only to staff with News permissions', async () => {
     cli(emails.editor, 'editor')
     const token = await latestToken(emails.editor, 'staff-invite')
     assert.equal((await fetch(`${BASE}/api/staff/accept-invite`, json({ token, name: 'QA Editor', password }))).status, 200)
+    const previewHost = 'sns-preview-0123456789abcdef.v0.build'
     const editorCookie = await signIn(emails.editor)
-    assert.equal((await get('/admin/news', editorCookie)).status, 200)
+    const editorDashboard = await getWithHost('/admin', editorCookie, previewHost)
+    assert.equal(editorDashboard.status, 200)
+    const editorDashboardHtml = await editorDashboard.text()
+    assert.ok(editorDashboardHtml.includes('Blog editor'), 'News editors should have the direct editor link in the admin navigation')
+    assert.ok(editorDashboardHtml.includes('https://sns-preview-cms-editor-0123456789abcdef.v0.build/__sns/cms-access'), 'the link should open the paired CMS service with a ticketed POST')
+    assert.equal((await getWithHost('/admin/news', editorCookie, previewHost)).status, 200)
     assert.match((await get('/admin/inquiries', editorCookie)).headers.get('location') ?? '', /\/admin$/)
+
+    const managerCookie = await signIn(emails.second)
+    const managerDashboard = await (await getWithHost('/admin', managerCookie, previewHost)).text()
+    assert.ok(!managerDashboard.includes('Blog editor'), 'case managers must not see the editor link')
   })
 
   it('blocks admin email batches when their recipient weight exceeds the staff window', async () => {
