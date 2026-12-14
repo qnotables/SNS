@@ -37,6 +37,7 @@ export default async function AdminNewsPage() {
             </div>
           </div>
           <CmsEditorLink staff={staff} />
+          {process.env.VERCEL_ENV !== 'production' ? <Link href="/admin/news/editor" className="text-sm font-semibold text-primary underline-offset-4 hover:underline">Preview the in-app editor</Link> : null}
         </section>
         <Alert role="note" className="mb-8 border-border bg-secondary">
           <Info aria-hidden="true" />
@@ -52,7 +53,7 @@ export default async function AdminNewsPage() {
             <caption className="sr-only">News article drafts and published entries</caption>
             <thead className="border-b border-border bg-primary text-primary-foreground"><tr><th scope="col" className="px-4 py-3 font-semibold">Title</th><th scope="col" className="px-4 py-3 font-semibold">Category</th><th scope="col" className="px-4 py-3 font-semibold">Date</th><th scope="col" className="px-4 py-3 font-semibold">Status</th></tr></thead>
             <tbody>
-              {entries.length ? entries.map((entry) => <tr key={entry.slug} className="border-b border-border last:border-0"><td className="px-4 py-4"><span className="font-semibold text-foreground">{entry.title}</span><span className="mt-1 block text-xs text-muted-foreground">/news/{entry.slug}</span></td><td className="px-4 py-4 text-muted-foreground">{entry.data.category}</td><td className="px-4 py-4 text-muted-foreground">{entry.data.date ? formatDate(entry.data.date) : '—'}</td><td className="px-4 py-4"><span className={`inline-flex rounded-sm px-2 py-1 text-xs font-semibold ${entry.data.status === 'published' ? 'bg-primary/10 text-primary' : 'border border-border text-muted-foreground'}`}>{entry.data.status === 'published' ? 'Published' : 'Draft'}</span></td></tr>) : <tr><td colSpan={4} className="px-4 py-12 text-center text-muted-foreground">No posts yet. Start a draft in the CMS Editor tab.</td></tr>}
+              {entries.length ? entries.map((entry) => <tr key={entry.slug} className="border-b border-border last:border-0"><td className="px-4 py-4"><span className="font-semibold text-foreground">{process.env.VERCEL_ENV === 'production' ? <Link href={`/admin/news/editor?slug=${encodeURIComponent(entry.slug)}`} className="underline-offset-4 hover:text-primary hover:underline">{entry.title}</Link> : entry.title}</span><span className="mt-1 block text-xs text-muted-foreground">/news/{entry.slug}</span></td><td className="px-4 py-4 text-muted-foreground">{entry.data.category}</td><td className="px-4 py-4 text-muted-foreground">{entry.data.date ? formatDate(entry.data.date) : '—'}</td><td className="px-4 py-4"><span className={`inline-flex rounded-sm px-2 py-1 text-xs font-semibold ${entry.data.status === 'published' ? 'bg-primary/10 text-primary' : 'border border-border text-muted-foreground'}`}>{entry.data.status === 'published' ? 'Published' : 'Draft'}</span></td></tr>) : <tr><td colSpan={4} className="px-4 py-12 text-center text-muted-foreground">No posts yet. Start a draft in the CMS Editor tab.</td></tr>}
             </tbody>
           </table>
         </div>

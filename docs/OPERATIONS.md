@@ -140,7 +140,7 @@ Use break-glass only if Resend can't deliver **and** you have confirmed the pers
 
 ## News editor access
 
-`/admin/news` is protected by `news:manage` (`owner` or `editor`). The separate CMS gateway at port 3030 requires a one-use, five-minute ticket issued only by that page, then a 15-minute HttpOnly session. Direct access without the ticket returns 401; non-production admin email sends go to `mail_outbox` and are not delivered.
+`/admin/news` and `/admin/news/editor` are protected by `news:manage` (`owner` or `editor`). In Preview, the Blog Editor link uses the separate CMS gateway at port 3030: it requires a one-use, five-minute ticket issued by the authorized admin page, then a 15-minute HttpOnly session. In Production, `/admin/news/editor` submits validated Markdown/frontmatter to the GitHub Connect app connector (`github/sns-production-cms-prs`) and opens a reviewable PR against `main`; it never writes directly to `main`. Only merging the PR publishes an entry. The `POST /api/admin/news/pull-request` endpoint is Production-only, same-origin, rate-limited, and requires `contents:write` plus `pull_requests:write` through Vercel Connect. The repository is public, so draft branches and PR content are visible before merge; never include private veteran, donor, or staff information. Production image uploads are not enabled; use an HTTPS image URL or an existing `/v0-cms/` asset. Direct CMS gateway access without a valid ticket returns 401; non-production admin email sends go to `mail_outbox` and are not delivered.
 
 ## Abuse protection
 
