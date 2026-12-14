@@ -21,6 +21,7 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/news/**': ['./.v0-cms/news/**/*.md'],
     '/admin/news': ['./.v0-cms/news/**/*.md'],
+    '/admin/news/editor': ['./.v0-cms/news/**/*.md'],
     '/sitemap.xml': ['./.v0-cms/news/**/*.md'],
   },
   async headers() {
